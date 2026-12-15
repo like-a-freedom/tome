@@ -2,7 +2,7 @@ use anyhow::Result;
 
 use super::PackageRef;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Manager {
     Bun,
     Npm,
