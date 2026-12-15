@@ -1,4 +1,5 @@
 pub mod discovery;
+pub mod install;
 pub mod probe;
 pub mod version;
 
