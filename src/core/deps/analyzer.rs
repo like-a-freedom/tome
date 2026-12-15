@@ -55,7 +55,7 @@ pub fn analyze(content: &str) -> Result<SkillAnalysis> {
         .iter()
         .map(|(requirement, _)| requirement.clone())
         .collect::<Vec<_>>();
-    let (mut merged, mut conflicts) = intersect_requirements(&requirements);
+    let (merged, mut conflicts) = intersect_requirements(&requirements);
     for conflict in &mut conflicts {
         conflict.requirements = annotated
             .iter()
