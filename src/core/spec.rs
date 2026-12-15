@@ -1,9 +1,75 @@
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use super::deps::{PackageRef, Requirement};
+
 pub const MAX_SKILL_NAME_LEN: usize = 50;
+pub(crate) const DEPENDENCIES_KEY: &str = "tome.requires";
+pub(crate) const INSTALL_KEY_PREFIX: &str = "tome.install.";
+
+/// Author declarations extracted from the `metadata` mapping in frontmatter.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillDeclarations {
+    pub requirements: Vec<Requirement>,
+    pub install: BTreeMap<String, PackageRef>,
+}
+
+impl SkillDeclarations {
+    pub fn package_for(&self, command: &str) -> Option<&PackageRef> {
+        self.install.get(command)
+    }
+}
+
+/// Read dependency declarations from a SKILL.md without changing the
+/// frontmatter parsing used for validation.
+pub fn parse_declarations(content: &str) -> Result<SkillDeclarations> {
+    let parts: Vec<&str> = content.splitn(3, "---").collect();
+    if parts.len() < 3 {
+        return Ok(SkillDeclarations::default());
+    }
+    let yaml = serde_yaml::from_str::<serde_yaml::Value>(parts[1])
+        .context("Failed to parse YAML frontmatter for dependency declarations")?;
+    let Some(metadata) = yaml.get("metadata") else {
+        return Ok(SkillDeclarations::default());
+    };
+    let mut declarations = SkillDeclarations::default();
+
+    if let Some(text) = metadata
+        .get(DEPENDENCIES_KEY)
+        .and_then(serde_yaml::Value::as_str)
+    {
+        for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            declarations.requirements.push(
+                Requirement::parse(line)
+                    .with_context(|| format!("Invalid {DEPENDENCIES_KEY} declaration: {line}"))?,
+            );
+        }
+    }
+
+    if let Some(mapping) = metadata.as_mapping() {
+        for (key, value) in mapping {
+            let Some(key) = key.as_str() else {
+                continue;
+            };
+            let Some(command) = key.strip_prefix(INSTALL_KEY_PREFIX) else {
+                continue;
+            };
+            let Some(text) = value.as_str() else {
+                continue;
+            };
+            declarations.install.insert(
+                command.to_string(),
+                PackageRef::parse(text)
+                    .with_context(|| format!("Invalid install declaration for {command}"))?,
+            );
+        }
+    }
+
+    Ok(declarations)
+}
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct SkillFrontmatter {
@@ -288,6 +354,61 @@ user-invocable: true
         .unwrap();
 
         assert!(validate_skill(temp.path()).is_err());
+    }
+
+    #[test]
+    fn test_parse_declarations_reads_requires_and_install() {
+        let content = r#"---
+name: giftsofprometheus
+description: demo
+metadata:
+  tome.requires: |
+    node >=22.12
+    giftsofprometheus
+  tome.install.giftsofprometheus: npm:@giftsofprometheus/cli
+---
+
+# Body
+"#;
+        let declarations = parse_declarations(content).unwrap();
+        assert_eq!(declarations.requirements.len(), 2);
+        assert_eq!(declarations.requirements[0].command, "node");
+        assert_eq!(declarations.requirements[1].command, "giftsofprometheus");
+        let package = declarations.package_for("giftsofprometheus").unwrap();
+        assert_eq!(package.ecosystem, "npm");
+        assert_eq!(package.package, "@giftsofprometheus/cli");
+    }
+
+    #[test]
+    fn test_parse_declarations_absent_without_metadata() {
+        let content = "---\nname: plain\ndescription: demo\n---\n\nBody.";
+        assert_eq!(
+            parse_declarations(content).unwrap(),
+            SkillDeclarations::default()
+        );
+    }
+
+    #[test]
+    fn test_parse_declarations_ignores_non_string_metadata() {
+        let content = r#"---
+name: plain
+description: demo
+metadata:
+  enabled: true
+  count: 3
+  compatibility: free text
+---
+"#;
+        assert_eq!(
+            parse_declarations(content).unwrap(),
+            SkillDeclarations::default()
+        );
+    }
+
+    #[test]
+    fn test_parse_declarations_rejects_invalid_requirement() {
+        let content = "---\nname: bad\ndescription: demo\nmetadata:\n  tome.requires: |\n    node ~=22\n---\n";
+        assert!(parse_declarations(content).is_err());
     }
 
     #[test]

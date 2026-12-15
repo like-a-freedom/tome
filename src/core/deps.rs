@@ -64,6 +64,51 @@ fn is_safe_command(command: &str) -> bool {
     })
 }
 
+/// An explicit mapping from a command to a package in an ecosystem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageRef {
+    pub ecosystem: String,
+    pub package: String,
+}
+
+impl PackageRef {
+    pub fn parse(text: &str) -> Result<Self> {
+        let text = text.trim();
+        let (ecosystem, package) = text
+            .split_once(':')
+            .with_context(|| format!("Install mapping must be 'ecosystem:package': {text}"))?;
+        if ecosystem.is_empty()
+            || !ecosystem.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
+            })
+        {
+            bail!("Invalid package ecosystem: {ecosystem}");
+        }
+        if !is_safe_package(package) {
+            bail!("Unsafe package identifier: {package}");
+        }
+        Ok(Self {
+            ecosystem: ecosystem.to_string(),
+            package: package.to_string(),
+        })
+    }
+}
+
+fn is_safe_package(package: &str) -> bool {
+    if package.is_empty()
+        || package.starts_with('.')
+        || package.starts_with('/')
+        || package.starts_with('-')
+        || package.contains("..")
+        || package.contains("://")
+    {
+        return false;
+    }
+    package.chars().all(|character| {
+        character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | '@' | '/' | '+')
+    })
+}
+
 /// Two or more requirements for one command that no single version satisfies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
@@ -206,6 +251,26 @@ mod tests {
                 .unwrap()
                 .is_satisfied_by(&installed)
         );
+    }
+
+    #[test]
+    fn package_ref_splits_ecosystem_and_package() {
+        let package = PackageRef::parse("npm:@giftsofprometheus/cli").unwrap();
+        assert_eq!(package.ecosystem, "npm");
+        assert_eq!(package.package, "@giftsofprometheus/cli");
+    }
+
+    #[test]
+    fn package_ref_rejects_urls_and_paths() {
+        assert!(PackageRef::parse("npm:https://example.com/x.tgz").is_err());
+        assert!(PackageRef::parse("npm:../local/path").is_err());
+        assert!(PackageRef::parse("npm:/absolute/path").is_err());
+    }
+
+    #[test]
+    fn package_ref_rejects_missing_ecosystem_or_package() {
+        assert!(PackageRef::parse("npm:").is_err());
+        assert!(PackageRef::parse("@scope/pkg").is_err());
     }
 
     #[test]
