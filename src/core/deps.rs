@@ -1,4 +1,5 @@
 pub mod discovery;
+pub mod probe;
 pub mod version;
 
 use anyhow::{Context, Result, bail};
