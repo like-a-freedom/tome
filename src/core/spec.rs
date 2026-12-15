@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use super::deps::{PackageRef, Requirement};
+use super::deps::{PackageRef, Requirement, is_safe_command};
 
 pub const MAX_SKILL_NAME_LEN: usize = 50;
 pub(crate) const DEPENDENCIES_KEY: &str = "tome.requires";
@@ -15,37 +15,59 @@ pub(crate) const INSTALL_KEY_PREFIX: &str = "tome.install.";
 pub struct SkillDeclarations {
     pub requirements: Vec<Requirement>,
     pub install: BTreeMap<String, PackageRef>,
+    pub hints: Vec<String>,
 }
 
-impl SkillDeclarations {
-    pub fn package_for(&self, command: &str) -> Option<&PackageRef> {
-        self.install.get(command)
+/// Split a SKILL.md into its YAML frontmatter and body.
+pub(crate) fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
+    let mut parts = content.splitn(3, "---");
+    parts.next()?;
+    let yaml = parts.next()?;
+    let body = parts.next()?;
+    Some((yaml, body))
+}
+
+fn push_hint(value: &serde_yaml::Value, hints: &mut Vec<String>) {
+    match value {
+        serde_yaml::Value::String(text) if !text.trim().is_empty() => {
+            hints.push(text.trim().to_string());
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items {
+                push_hint(item, hints);
+            }
+        }
+        _ => {}
     }
 }
 
 /// Read dependency declarations from a SKILL.md without changing the
 /// frontmatter parsing used for validation.
 pub fn parse_declarations(content: &str) -> Result<SkillDeclarations> {
-    let parts: Vec<&str> = content.splitn(3, "---").collect();
-    if parts.len() < 3 {
-        return Ok(SkillDeclarations::default());
-    }
-    let yaml = serde_yaml::from_str::<serde_yaml::Value>(parts[1])
-        .context("Failed to parse YAML frontmatter for dependency declarations")?;
-    let Some(metadata) = yaml.get("metadata") else {
+    let Some((yaml_text, _)) = split_frontmatter(content) else {
         return Ok(SkillDeclarations::default());
     };
+    let yaml = serde_yaml::from_str::<serde_yaml::Value>(yaml_text)
+        .context("Failed to parse YAML frontmatter for dependency declarations")?;
     let mut declarations = SkillDeclarations::default();
+    for key in ["compatibility", "allowed-tools"] {
+        if let Some(value) = yaml.get(key) {
+            push_hint(value, &mut declarations.hints);
+        }
+    }
+    let Some(metadata) = yaml.get("metadata") else {
+        return Ok(declarations);
+    };
 
     if let Some(text) = metadata
         .get(DEPENDENCIES_KEY)
         .and_then(serde_yaml::Value::as_str)
     {
         for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-            declarations.requirements.push(
-                Requirement::parse(line)
-                    .with_context(|| format!("Invalid {DEPENDENCIES_KEY} declaration: {line}"))?,
-            );
+            let mut requirement = Requirement::parse(line)
+                .with_context(|| format!("Invalid {DEPENDENCIES_KEY} declaration: {line}"))?;
+            requirement.declared = true;
+            declarations.requirements.push(requirement);
         }
     }
 
@@ -57,6 +79,9 @@ pub fn parse_declarations(content: &str) -> Result<SkillDeclarations> {
             let Some(command) = key.strip_prefix(INSTALL_KEY_PREFIX) else {
                 continue;
             };
+            if !is_safe_command(command) {
+                bail!("Unsafe install declaration command: {command}");
+            }
             let Some(text) = value.as_str() else {
                 continue;
             };
@@ -109,11 +134,9 @@ fn preprocess_frontmatter_line(line: &str) -> String {
 }
 
 pub fn parse_frontmatter(content: &str) -> Result<SkillFrontmatter> {
-    let parts: Vec<&str> = content.splitn(3, "---").collect();
-    if parts.len() < 3 {
-        bail!("No YAML frontmatter found (expected --- delimiters)");
-    }
-    let yaml_text = parts[1];
+    let yaml_text = split_frontmatter(content)
+        .map(|(yaml, _)| yaml)
+        .with_context(|| "No YAML frontmatter found (expected --- delimiters)")?;
 
     let preprocessed_yaml = preprocess_frontmatter(yaml_text);
     serde_yaml::from_str::<SkillFrontmatter>(&preprocessed_yaml)
@@ -374,9 +397,25 @@ metadata:
         assert_eq!(declarations.requirements.len(), 2);
         assert_eq!(declarations.requirements[0].command, "node");
         assert_eq!(declarations.requirements[1].command, "giftsofprometheus");
-        let package = declarations.package_for("giftsofprometheus").unwrap();
+        let package = declarations.install.get("giftsofprometheus").unwrap();
         assert_eq!(package.ecosystem, "npm");
         assert_eq!(package.package, "@giftsofprometheus/cli");
+        assert!(declarations.requirements[0].declared);
+        assert!(declarations.requirements[1].declared);
+    }
+
+    #[test]
+    fn test_parse_declarations_collects_supporting_hints() {
+        let content = "---\nname: demo\ndescription: demo\ncompatibility: node 20+\nallowed-tools:\n  - Bash(git:*)\n  - Read\n---\n";
+        let declarations = parse_declarations(content).unwrap();
+        assert_eq!(declarations.hints, vec!["node 20+", "Bash(git:*)", "Read"]);
+        assert!(declarations.requirements.is_empty());
+    }
+
+    #[test]
+    fn test_parse_declarations_rejects_unsafe_install_command() {
+        let content = "---\nname: demo\ndescription: demo\nmetadata:\n  tome.install.../evil: npm:some-package\n---\n";
+        assert!(parse_declarations(content).is_err());
     }
 
     #[test]

@@ -13,6 +13,15 @@ pub enum Manager {
 }
 
 impl Manager {
+    pub const ALL: &'static [Manager] = &[
+        Self::Bun,
+        Self::Npm,
+        Self::Uv,
+        Self::Pipx,
+        Self::Cargo,
+        Self::Brew,
+    ];
+
     pub fn executable(self) -> &'static str {
         match self {
             Self::Bun => "bun",
@@ -21,6 +30,15 @@ impl Manager {
             Self::Pipx => "pipx",
             Self::Cargo => "cargo",
             Self::Brew => "brew",
+        }
+    }
+
+    fn install_verbs(self) -> &'static [&'static str] {
+        match self {
+            Self::Bun => &["add", "-g"],
+            Self::Npm => &["install", "-g"],
+            Self::Uv => &["tool", "install"],
+            Self::Pipx | Self::Cargo | Self::Brew => &["install"],
         }
     }
 }
@@ -62,23 +80,43 @@ pub fn build_plan(
     else {
         return Ok(None);
     };
-    let verbs: &[&str] = match manager {
-        Manager::Bun => &["add", "-g"],
-        Manager::Npm => &["install", "-g"],
-        Manager::Uv => &["tool", "install"],
-        Manager::Pipx | Manager::Cargo | Manager::Brew => &["install"],
+    Ok(Some(plan_for(manager, package)))
+}
+
+/// Build the fallback plan after a manager failed. Callers must request new
+/// consent before using it; unattended installation never retries.
+pub fn build_retry_plan(
+    package: &PackageRef,
+    failed: Manager,
+    available: impl Fn(Manager) -> bool,
+) -> Result<Option<InstallPlan>> {
+    let managers = preferred_managers(&package.ecosystem);
+    let Some(position) = managers.iter().position(|manager| *manager == failed) else {
+        return Ok(None);
     };
-    let args = verbs
+    let Some(manager) = managers[position + 1..]
+        .iter()
+        .copied()
+        .find(|manager| available(*manager))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(plan_for(manager, package)))
+}
+
+fn plan_for(manager: Manager, package: &PackageRef) -> InstallPlan {
+    let args = manager
+        .install_verbs()
         .iter()
         .map(|verb| (*verb).to_string())
         .chain(std::iter::once(package.package.clone()))
         .collect();
-    Ok(Some(InstallPlan {
+    InstallPlan {
         manager,
         ecosystem: package.ecosystem.clone(),
         package: package.package.clone(),
         args,
-    }))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +196,35 @@ mod tests {
     fn plan_is_absent_when_no_manager_is_available() {
         let package = PackageRef::parse("npm:some-package").unwrap();
         assert!(build_plan(&package, |_| false).unwrap().is_none());
+    }
+
+    #[test]
+    fn retry_plan_selects_next_available_manager() {
+        let package = PackageRef::parse("npm:@giftsofprometheus/cli").unwrap();
+        let plan = build_retry_plan(&package, Manager::Bun, |manager| manager == Manager::Npm)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.manager, Manager::Npm);
+        assert_eq!(
+            plan.display_command(),
+            "npm install -g @giftsofprometheus/cli"
+        );
+    }
+
+    #[test]
+    fn retry_plan_is_absent_when_no_further_manager_exists() {
+        let package = PackageRef::parse("npm:@giftsofprometheus/cli").unwrap();
+        assert!(
+            build_retry_plan(&package, Manager::Npm, |_| true)
+                .unwrap()
+                .is_none()
+        );
+        let system = PackageRef::parse("brew:ffmpeg").unwrap();
+        assert!(
+            build_retry_plan(&system, Manager::Brew, |_| true)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

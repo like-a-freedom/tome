@@ -46,7 +46,11 @@ pub fn execute(
     }
 
     if !no_deps && !result.installed.is_empty() {
-        super::deps::check_and_summarize(skills_dir, manifest_path, &result.installed)?;
+        let dependencies = crate::services::DependencyService::with_manifest_path(
+            skills_dir.to_path_buf(),
+            manifest_path.to_path_buf(),
+        );
+        super::deps::check_and_summarize(&dependencies, &result.installed);
     }
 
     Ok(())

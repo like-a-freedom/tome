@@ -48,6 +48,7 @@ pub struct CommandCheck {
     pub readiness: Readiness,
     pub installed_version: Option<String>,
     pub constraints: Vec<String>,
+    pub declared: bool,
 }
 
 /// What a tool must be invoked with to print its version. Unknown tools are
@@ -182,6 +183,7 @@ impl Prober {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            declared: requirement.declared,
         })
     }
 }
@@ -199,6 +201,8 @@ fn find_in_path(command: &str, paths: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+/// Probe failures are an unverifiable observation (`None`), not an execution
+/// error: the command may exist but print no parsable version.
 fn probe_version(executable: &Path, command: &str) -> Option<String> {
     let args = version_probe_args(command)?;
     let output = ProcessCommand::new(executable).args(args).output().ok()?;

@@ -15,6 +15,7 @@ pub use skill_service::SkillService;
 pub use update_service::UpdateService;
 
 /// Shared configuration for the application services.
+#[derive(Clone)]
 pub(crate) struct ServiceConfig {
     pub skills_dir: PathBuf,
     pub manifest_path: PathBuf,

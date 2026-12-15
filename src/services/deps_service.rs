@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
@@ -7,20 +7,21 @@ use anyhow::{Context, Result, bail};
 
 use crate::core::deps::analyzer::{SkillAnalysis, analyze, is_fresh};
 use crate::core::deps::install::{
-    Consent, InstallPlan, InstallRequest, Manager, build_plan, may_install,
+    Consent, InstallPlan, InstallRequest, Manager, build_plan, build_retry_plan, may_install,
 };
 use crate::core::deps::probe::{CommandCheck, Prober, Readiness};
-use crate::core::deps::{Conflict, intersect_requirements};
+use crate::core::deps::{Conflict, Requirement, intersect_requirements};
 use crate::core::manifest::Manifest;
+use crate::services::ServiceConfig;
 
 pub const DOCTOR_OK: i32 = 0;
-pub const DOCTOR_ERROR: i32 = 1;
 pub const DOCTOR_VIOLATION: i32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct InstallCandidate {
     pub command: String,
     pub plan: InstallPlan,
+    pub retry_plan: Option<InstallPlan>,
     pub declared: bool,
     pub source: String,
     pub evidence: String,
@@ -32,6 +33,7 @@ pub struct SkillReport {
     pub readiness: Readiness,
     pub checks: Vec<CommandCheck>,
     pub conflicts: Vec<Conflict>,
+    pub hints: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +52,8 @@ pub enum ChangeKind {
 pub struct RequirementChange {
     pub command: String,
     pub kind: ChangeKind,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
 }
 
 /// Compare stored requirement sets before and after a skill update.
@@ -58,20 +62,14 @@ pub fn requirement_diff(
     new: &SkillAnalysis,
 ) -> Vec<RequirementChange> {
     fn constraints(analysis: &SkillAnalysis) -> BTreeMap<String, Vec<String>> {
-        analysis
-            .requirements
-            .iter()
-            .map(|requirement| {
-                (
-                    requirement.command.clone(),
-                    requirement
-                        .constraints
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect()
+        let mut result: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for requirement in &analysis.requirements {
+            result
+                .entry(requirement.command.clone())
+                .or_default()
+                .extend(requirement.constraints.iter().map(ToString::to_string));
+        }
+        result
     }
 
     let before = old.map(constraints).unwrap_or_default();
@@ -82,16 +80,20 @@ pub fn requirement_diff(
         .chain(after.keys())
         .collect::<std::collections::BTreeSet<_>>()
     {
+        let old_constraints = before.get(command).cloned().unwrap_or_default();
+        let new_constraints = after.get(command).cloned().unwrap_or_default();
         let kind = match (before.get(command), after.get(command)) {
             (None, Some(_)) => Some(ChangeKind::Added),
             (Some(_), None) => Some(ChangeKind::Removed),
-            (Some(left), Some(right)) if left != right => Some(ChangeKind::Changed),
+            (Some(_), Some(_)) if old_constraints != new_constraints => Some(ChangeKind::Changed),
             _ => None,
         };
         if let Some(kind) = kind {
             changes.push(RequirementChange {
                 command: command.clone(),
                 kind,
+                before: old_constraints,
+                after: new_constraints,
             });
         }
     }
@@ -140,29 +142,77 @@ pub fn aggregate_readiness(checks: &[CommandCheck]) -> Readiness {
     result
 }
 
+fn requirement_source(skill: &str, requirement: &Requirement) -> String {
+    format!("{skill} ({}): {requirement}", requirement.provenance())
+}
+
+fn annotated_requirements(manifest: &Manifest) -> Vec<(Requirement, String)> {
+    let mut annotated = Vec::new();
+    for (skill, analysis) in manifest.analysis_entries() {
+        for requirement in &analysis.requirements {
+            annotated.push((requirement.clone(), requirement_source(skill, requirement)));
+        }
+    }
+    annotated
+}
+
+fn global_conflicts(manifest: &Manifest) -> Vec<Conflict> {
+    let annotated = annotated_requirements(manifest);
+    let requirements = annotated
+        .iter()
+        .map(|(requirement, _)| requirement.clone())
+        .collect::<Vec<_>>();
+    let (_, mut conflicts) = intersect_requirements(&requirements);
+    for conflict in &mut conflicts {
+        conflict.requirements = annotated
+            .iter()
+            .filter(|(requirement, _)| requirement.command == conflict.command)
+            .map(|(_, source)| source.clone())
+            .collect();
+    }
+    conflicts
+}
+
+fn combined_requirement(analysis: &SkillAnalysis, command: &str) -> Requirement {
+    let matching = analysis
+        .requirements
+        .iter()
+        .filter(|requirement| requirement.command == command)
+        .collect::<Vec<_>>();
+    Requirement {
+        command: command.to_string(),
+        constraints: matching
+            .iter()
+            .flat_map(|requirement| requirement.constraints.iter().cloned())
+            .collect(),
+        declared: matching.iter().any(|requirement| requirement.declared),
+    }
+}
+
 /// Combines persisted analysis with live, per-invocation environment checks.
+#[derive(Clone)]
 pub struct DependencyService {
-    skills_dir: PathBuf,
-    manifest_path: PathBuf,
+    config: ServiceConfig,
 }
 
 impl DependencyService {
     pub fn with_manifest_path(skills_dir: PathBuf, manifest_path: PathBuf) -> Self {
         Self {
-            skills_dir,
-            manifest_path,
+            config: ServiceConfig::new(skills_dir, manifest_path),
         }
     }
 
     pub fn load_manifest(&self) -> Result<Manifest> {
-        Manifest::load(&self.manifest_path)
+        Manifest::load(&self.config.manifest_path)
     }
 
     /// Analyze skills on first use and refresh when the contents or the
     /// analyzer version changed. Installations are never cloned or repeated.
     pub fn refresh(&self, manifest: &mut Manifest) -> Result<()> {
-        for name in manifest.skill_names() {
-            let path = self.skills_dir.join(&name).join("SKILL.md");
+        let mut names = manifest.skill_names();
+        names.sort();
+        for name in names {
+            let path = self.config.skills_dir.join(&name).join("SKILL.md");
             let Ok(content) = fs::read_to_string(&path) else {
                 continue;
             };
@@ -178,9 +228,26 @@ impl DependencyService {
         Ok(())
     }
 
-    pub fn report(&self, manifest: &Manifest) -> Result<DoctorReport> {
-        let mut prober = Prober::new();
-        self.report_with(&mut prober, manifest, None)
+    pub fn refresh_and_save(&self, manifest: &mut Manifest) -> Result<()> {
+        self.refresh(manifest)?;
+        manifest.save(&self.config.manifest_path)
+    }
+
+    pub fn load_refreshed(&self) -> Result<Manifest> {
+        let mut manifest = self.load_manifest()?;
+        self.refresh_and_save(&mut manifest)?;
+        Ok(manifest)
+    }
+
+    /// Open a per-invocation session that shares one `Prober` cache across
+    /// diagnostics and package-manager operations.
+    pub fn open(&self) -> Result<DependencySession> {
+        let manifest = self.load_refreshed()?;
+        Ok(DependencySession {
+            service: self.clone(),
+            manifest,
+            prober: Prober::new(),
+        })
     }
 
     pub fn report_with(
@@ -189,60 +256,47 @@ impl DependencyService {
         manifest: &Manifest,
         name: Option<&str>,
     ) -> Result<DoctorReport> {
-        let selected = |skill: &String| name.is_none_or(|wanted| wanted == skill);
-
-        let mut annotated = Vec::new();
-        for (skill, analysis) in &manifest.analysis {
-            if !selected(skill) {
-                continue;
-            }
-            for requirement in &analysis.requirements {
-                annotated.push((
-                    requirement.clone(),
-                    format!("{skill}: declared or inferred"),
-                ));
-            }
-        }
-        let requirements = annotated
-            .iter()
-            .map(|(requirement, _)| requirement.clone())
-            .collect::<Vec<_>>();
-        let (_, mut conflicts) = intersect_requirements(&requirements);
-        for conflict in &mut conflicts {
-            conflict.requirements = annotated
-                .iter()
-                .filter(|(requirement, _)| requirement.command == conflict.command)
-                .map(|(_, source)| source.clone())
-                .collect();
-        }
-
+        let conflicts = global_conflicts(manifest);
         let mut skills = Vec::new();
-        for (skill, analysis) in &manifest.analysis {
-            if !selected(skill) {
+        for (skill, analysis) in manifest.analysis_entries() {
+            if name.is_some_and(|wanted| wanted != skill) {
                 continue;
+            }
+            let (skill_requirements, _) = intersect_requirements(&analysis.requirements);
+            let mut commands = Vec::new();
+            for requirement in &analysis.requirements {
+                if !commands.contains(&requirement.command.as_str()) {
+                    commands.push(requirement.command.as_str());
+                }
             }
             let mut checks = Vec::new();
-            for requirement in &analysis.requirements {
-                checks.push(prober.check(requirement, &conflicts)?);
+            for command in &commands {
+                let requirement = skill_requirements
+                    .iter()
+                    .find(|requirement| requirement.command.as_str() == *command)
+                    .cloned()
+                    .unwrap_or_else(|| combined_requirement(analysis, command));
+                checks.push(prober.check(&requirement, &conflicts)?);
             }
-            let readiness = if conflicts
+            let has_conflict = conflicts
                 .iter()
-                .any(|conflict| checks.iter().any(|check| check.command == conflict.command))
-            {
+                .any(|conflict| commands.contains(&conflict.command.as_str()));
+            let readiness = if has_conflict {
                 Readiness::Conflict
             } else {
                 aggregate_readiness(&checks)
             };
-            let conflicts = conflicts
+            let skill_conflicts = conflicts
                 .iter()
-                .filter(|conflict| checks.iter().any(|check| check.command == conflict.command))
+                .filter(|conflict| commands.contains(&conflict.command.as_str()))
                 .cloned()
                 .collect();
             skills.push(SkillReport {
-                name: skill.clone(),
+                name: skill.to_string(),
                 readiness,
                 checks,
-                conflicts,
+                conflicts: skill_conflicts,
+                hints: analysis.hints.clone(),
             });
         }
         skills.sort_by(|left, right| left.name.cmp(&right.name));
@@ -253,61 +307,60 @@ impl DependencyService {
         &self,
         manifest: &Manifest,
         prober: &mut Prober,
-        name: Option<&str>,
+        names: Option<&[String]>,
     ) -> Result<Vec<InstallCandidate>> {
-        let managers = [
-            Manager::Bun,
-            Manager::Npm,
-            Manager::Uv,
-            Manager::Pipx,
-            Manager::Cargo,
-            Manager::Brew,
-        ];
+        let conflicts = global_conflicts(manifest);
+        let conflicted = conflicts
+            .iter()
+            .map(|conflict| conflict.command.as_str())
+            .collect::<HashSet<_>>();
         let mut candidates = Vec::new();
-        for (skill, analysis) in &manifest.analysis {
-            if name.is_some_and(|wanted| wanted != skill) {
+        for (skill, analysis) in manifest.analysis_entries() {
+            if names.is_some_and(|wanted| !wanted.iter().any(|name| name == skill)) {
                 continue;
             }
             let source = manifest
                 .get_skill(skill)
                 .map(|entry| entry.install_source())
                 .unwrap_or_else(|| "unknown".to_string());
-            let available = managers
+            let available = Manager::ALL
                 .iter()
-                .map(|manager| {
-                    let found = prober
-                        .observe(manager.executable())
-                        .map(|observation| observation.found)
-                        .unwrap_or(false);
-                    (*manager, found)
+                .map(|manager| -> Result<(Manager, bool)> {
+                    let observation = prober.observe(manager.executable()).with_context(|| {
+                        format!("Failed to probe package manager {}", manager.executable())
+                    })?;
+                    Ok((*manager, observation.found))
                 })
-                .collect::<HashMap<_, _>>();
+                .collect::<Result<HashMap<_, _>>>()?;
+            let (merged, _) = intersect_requirements(&analysis.requirements);
 
             for mapping in &analysis.installs {
-                let Some(requirement) = analysis
-                    .requirements
+                if conflicted.contains(mapping.command.as_str()) {
+                    continue;
+                }
+                let Some(requirement) = merged
                     .iter()
                     .find(|requirement| requirement.command == mapping.command)
                 else {
                     continue;
                 };
-                let check = prober.check(requirement, &[])?;
-                let needs_install = matches!(
+                let check = prober.check(requirement, &conflicts)?;
+                if !matches!(
                     check.readiness,
-                    Readiness::Missing | Readiness::Incompatible | Readiness::Unknown
-                );
-                if !needs_install {
+                    Readiness::Missing | Readiness::Incompatible
+                ) {
                     continue;
                 }
-                let Some(plan) = build_plan(&mapping.package, |manager| {
-                    available.get(&manager).copied().unwrap_or(false)
-                })?
-                else {
+                let is_available =
+                    |manager: Manager| available.get(&manager).copied().unwrap_or(false);
+                let Some(plan) = build_plan(&mapping.package, is_available)? else {
                     continue;
                 };
+                let retry_plan = build_retry_plan(&mapping.package, plan.manager, is_available)?;
                 candidates.push(InstallCandidate {
                     command: mapping.command.clone(),
                     plan,
+                    retry_plan,
                     declared: mapping.declared,
                     source: source.clone(),
                     evidence: mapping.evidence.clone(),
@@ -373,6 +426,140 @@ impl DependencyService {
             bail!("Installation command failed: {command}");
         }
         Ok(())
+    }
+}
+
+/// Per-invocation dependency workflow: refreshed manifest plus one prober
+/// cache shared by diagnostics and installation operations.
+pub struct DependencySession {
+    service: DependencyService,
+    manifest: Manifest,
+    prober: Prober,
+}
+
+impl DependencySession {
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// Reload and refresh the manifest while retaining the prober cache.
+    pub fn reload(&mut self) -> Result<()> {
+        self.manifest = self.service.load_refreshed()?;
+        Ok(())
+    }
+
+    pub fn report(&mut self, name: Option<&str>) -> Result<DoctorReport> {
+        self.service
+            .report_with(&mut self.prober, &self.manifest, name)
+    }
+
+    pub fn install_candidates(
+        &mut self,
+        names: Option<&[String]>,
+    ) -> Result<Vec<InstallCandidate>> {
+        self.service
+            .install_candidates(&self.manifest, &mut self.prober, names)
+    }
+
+    pub fn fix_interactive<C, R>(
+        &mut self,
+        candidates: Vec<InstallCandidate>,
+        confirm: C,
+        on_outcome: R,
+    ) -> Result<Vec<FixOutcome>>
+    where
+        C: FnMut(&InstallCandidate) -> Result<bool>,
+        R: FnMut(&FixOutcome),
+    {
+        self.fix_interactive_with(
+            candidates,
+            confirm,
+            on_outcome,
+            DependencyService::execute_install,
+        )
+    }
+
+    fn fix_interactive_with<C, R, F>(
+        &mut self,
+        candidates: Vec<InstallCandidate>,
+        mut confirm: C,
+        mut on_outcome: R,
+        mut install: F,
+    ) -> Result<Vec<FixOutcome>>
+    where
+        C: FnMut(&InstallCandidate) -> Result<bool>,
+        R: FnMut(&FixOutcome),
+        F: FnMut(&InstallCandidate) -> Result<()>,
+    {
+        let mut approved = Vec::new();
+        for candidate in candidates {
+            if confirm(&candidate)? {
+                approved.push(candidate);
+            }
+        }
+        if approved.is_empty() {
+            return Ok(Vec::new());
+        }
+        let service = self.service.clone();
+        let outcomes = service.fix_with(
+            &approved,
+            Consent::Interactive,
+            "",
+            &mut self.prober,
+            &mut install,
+        )?;
+        let mut all = Vec::new();
+        for (candidate, outcome) in approved.iter().zip(outcomes) {
+            on_outcome(&outcome);
+            all.push(outcome.clone());
+            if outcome.installed {
+                continue;
+            }
+            let Some(retry_plan) = candidate.retry_plan.clone() else {
+                continue;
+            };
+            let retry = InstallCandidate {
+                plan: retry_plan,
+                ..candidate.clone()
+            };
+            if confirm(&retry)? {
+                let retry_outcomes = service.fix_with(
+                    &[retry],
+                    Consent::Interactive,
+                    "",
+                    &mut self.prober,
+                    &mut install,
+                )?;
+                for outcome in retry_outcomes {
+                    on_outcome(&outcome);
+                    all.push(outcome);
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    pub fn fix_trusted<A>(
+        &mut self,
+        candidates: &[InstallCandidate],
+        trusted_source: &str,
+        mut announce: A,
+    ) -> Result<Vec<FixOutcome>>
+    where
+        A: FnMut(&InstallCandidate),
+    {
+        for candidate in candidates {
+            if candidate.declared && candidate.source == trusted_source {
+                announce(candidate);
+            }
+        }
+        self.service.fix_with(
+            candidates,
+            Consent::TrustedSource,
+            trusted_source,
+            &mut self.prober,
+            DependencyService::execute_install,
+        )
     }
 }
 
@@ -518,6 +705,30 @@ mod tests {
         let sources = report.skills[0].conflicts[0].requirements.join(" ");
         assert!(sources.contains("one"), "sources: {sources}");
         assert!(sources.contains("two"), "sources: {sources}");
+        assert!(sources.contains(">=22"), "sources: {sources}");
+        assert!(sources.contains("<20"), "sources: {sources}");
+    }
+
+    #[test]
+    fn report_detects_a_single_skill_conflict_with_constraints() {
+        let temp = TempDir::new().unwrap();
+        skill_in(
+            &temp,
+            "demo",
+            "---\nname: demo\ndescription: d\nmetadata:\n  tome.requires: |\n    node >=22\n    node <20\n---\n",
+        );
+        let mut manifest = manifest_with("demo");
+        let service = service(&temp);
+        service.refresh(&mut manifest).unwrap();
+        let mut prober = Prober::with_paths(vec![]);
+        let report = service.report_with(&mut prober, &manifest, None).unwrap();
+        assert_eq!(report.skills[0].readiness, Readiness::Conflict);
+        assert_eq!(exit_code(&report), DOCTOR_VIOLATION);
+        let sources = report.skills[0].conflicts[0].requirements.join(" ");
+        assert!(sources.contains("demo"), "sources: {sources}");
+        assert!(sources.contains("declared"), "sources: {sources}");
+        assert!(sources.contains("node >=22"), "sources: {sources}");
+        assert!(sources.contains("node <20"), "sources: {sources}");
     }
 
     #[test]
@@ -534,6 +745,7 @@ mod tests {
             "## Setup\n\n```bash\ncommand -v other-tool || npm install -g other-package\n```\n",
         );
         executable_in(temp.path(), "bun");
+        executable_in(temp.path(), "npm");
         let mut manifest = manifest_with("declared");
         manifest.add_skill(
             "inferred",
@@ -560,11 +772,54 @@ mod tests {
             .find(|c| c.command == "absent-tool")
             .unwrap();
         assert!(declared.declared);
+        assert_eq!(
+            declared.retry_plan.as_ref().map(|plan| plan.manager),
+            Some(Manager::Npm)
+        );
         let inferred = candidates
             .iter()
             .find(|c| c.command == "other-tool")
             .unwrap();
         assert!(!inferred.declared);
+    }
+
+    #[test]
+    fn install_candidates_block_conflicted_commands() {
+        let temp = TempDir::new().unwrap();
+        skill_in(
+            &temp,
+            "demo",
+            "---\nname: demo\ndescription: d\nmetadata:\n  tome.requires: |\n    node >=22\n    node <20\n  tome.install.node: npm:some-package\n---\n",
+        );
+        executable_in(temp.path(), "bun");
+        let mut manifest = manifest_with("demo");
+        let service = service(&temp);
+        service.refresh(&mut manifest).unwrap();
+        let mut prober = Prober::with_paths(vec![temp.path().to_path_buf()]);
+        let candidates = service
+            .install_candidates(&manifest, &mut prober, None)
+            .unwrap();
+        assert!(candidates.is_empty());
+    }
+
+    #[test]
+    fn install_candidates_do_not_offer_unknown_readiness() {
+        let temp = TempDir::new().unwrap();
+        skill_in(
+            &temp,
+            "demo",
+            "---\nname: demo\ndescription: d\nmetadata:\n  tome.requires: |\n    mystery-tool >=1\n  tome.install.mystery-tool: npm:some-package\n---\n",
+        );
+        executable_in(temp.path(), "mystery-tool");
+        executable_in(temp.path(), "bun");
+        let mut manifest = manifest_with("demo");
+        let service = service(&temp);
+        service.refresh(&mut manifest).unwrap();
+        let mut prober = Prober::with_paths(vec![temp.path().to_path_buf()]);
+        let candidates = service
+            .install_candidates(&manifest, &mut prober, None)
+            .unwrap();
+        assert!(candidates.is_empty());
     }
 
     #[test]
@@ -577,6 +832,7 @@ mod tests {
                 package: "some-package".to_string(),
                 args: vec!["add".into(), "-g".into(), "some-package".into()],
             },
+            retry_plan: None,
             declared: true,
             source: "owner/repo".to_string(),
             evidence: "metadata".to_string(),
@@ -629,6 +885,7 @@ mod tests {
                 package: "other-package".to_string(),
                 args: vec!["add".into(), "-g".into(), "other-package".into()],
             },
+            retry_plan: None,
             declared: false,
             source: "owner/repo".to_string(),
             evidence: "Setup".to_string(),
@@ -670,17 +927,84 @@ mod tests {
                 RequirementChange {
                     command: "ffmpeg".to_string(),
                     kind: ChangeKind::Added,
+                    before: Vec::new(),
+                    after: Vec::new(),
                 },
                 RequirementChange {
                     command: "git".to_string(),
                     kind: ChangeKind::Removed,
+                    before: Vec::new(),
+                    after: Vec::new(),
                 },
                 RequirementChange {
                     command: "node".to_string(),
                     kind: ChangeKind::Changed,
+                    before: vec![">=20".to_string()],
+                    after: vec![">=22".to_string()],
                 },
             ]
         );
+    }
+
+    #[test]
+    fn interactive_fix_requests_separate_consent_for_retry() {
+        let temp = TempDir::new().unwrap();
+        let service = service(&temp);
+        let mut session = DependencySession {
+            service,
+            manifest: Manifest::new(),
+            prober: Prober::with_paths(vec![]),
+        };
+        let manager = crate::core::deps::install::Manager::Bun;
+        let retry_manager = crate::core::deps::install::Manager::Npm;
+        let candidate = InstallCandidate {
+            command: "absent-tool".to_string(),
+            plan: InstallPlan {
+                manager,
+                ecosystem: "npm".to_string(),
+                package: "some-package".to_string(),
+                args: vec!["add".into(), "-g".into(), "some-package".into()],
+            },
+            retry_plan: Some(InstallPlan {
+                manager: retry_manager,
+                ecosystem: "npm".to_string(),
+                package: "some-package".to_string(),
+                args: vec!["install".into(), "-g".into(), "some-package".into()],
+            }),
+            declared: true,
+            source: "owner/repo".to_string(),
+            evidence: "metadata".to_string(),
+        };
+        let mut prompts = Vec::new();
+        let mut reported = Vec::new();
+        let outcomes = session
+            .fix_interactive_with(
+                vec![candidate],
+                |prompt| {
+                    prompts.push(prompt.plan.manager);
+                    Ok(true)
+                },
+                |outcome| reported.push(outcome.clone()),
+                |attempt| {
+                    if attempt.plan.manager == manager {
+                        bail!("bun failed")
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(prompts, vec![manager, retry_manager]);
+        assert_eq!(outcomes.len(), 2);
+        assert!(!outcomes[0].installed);
+        assert!(
+            outcomes[0]
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("bun failed")
+        );
+        assert!(outcomes[1].installed);
+        assert_eq!(reported.len(), 2);
     }
 
     #[test]
@@ -693,6 +1017,7 @@ mod tests {
                 package: "some-package".to_string(),
                 args: vec!["add".into(), "-g".into(), "some-package".into()],
             },
+            retry_plan: None,
             declared: true,
             source: "owner/repo".to_string(),
             evidence: "metadata".to_string(),

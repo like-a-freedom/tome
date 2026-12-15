@@ -1,115 +1,96 @@
 use anyhow::Result;
-use std::path::Path;
 
-use crate::core::deps::install::Consent;
-use crate::core::deps::probe::{Prober, Readiness};
+use crate::core::deps::probe::Readiness;
 use crate::output;
 use crate::services::DependencyService;
-use crate::services::deps_service::DoctorReport;
+use crate::services::deps_service::{DependencySession, DoctorReport};
 
-/// Refresh analysis for changed skills and summarize their readiness without
-/// changing the success of the operation that called this helper.
-pub(crate) fn check_and_summarize(
-    skills_dir: &Path,
-    manifest_path: &Path,
-    names: &[String],
-) -> Result<()> {
-    let service = DependencyService::with_manifest_path(
-        skills_dir.to_path_buf(),
-        manifest_path.to_path_buf(),
-    );
-    let mut manifest = service.load_manifest()?;
-    service.refresh(&mut manifest)?;
-    manifest.save(manifest_path)?;
+pub(crate) fn warn_dependency_error(error: anyhow::Error) {
+    eprintln!("Warning: dependency check failed: {error:#}");
+}
 
-    let report = service.report_with(&mut Prober::new(), &manifest, None)?;
+/// Open a best-effort dependency session; failures warn and return `None`.
+pub(crate) fn open_session(service: &DependencyService) -> Option<DependencySession> {
+    match service.open() {
+        Ok(session) => Some(session),
+        Err(error) => {
+            warn_dependency_error(error);
+            None
+        }
+    }
+}
+
+/// Refresh analysis for changed skills and summarize their readiness. This is
+/// diagnostic output; failures warn and never change the caller's success.
+pub(crate) fn check_and_summarize(service: &DependencyService, names: &[String]) {
+    let Some(mut session) = open_session(service) else {
+        return;
+    };
+    let report = match session.report(None) {
+        Ok(report) => report,
+        Err(error) => {
+            warn_dependency_error(error);
+            return;
+        }
+    };
     let skills = report
         .skills
         .into_iter()
         .filter(|skill| names.contains(&skill.name))
         .collect();
     output::print_dependency_summary(&DoctorReport { skills });
-    Ok(())
 }
 
 /// Summarize readiness for every tracked skill in human list output.
-pub(crate) fn print_readiness_summary(skills_dir: &Path, manifest_path: &Path) -> Result<()> {
-    let service = DependencyService::with_manifest_path(
-        skills_dir.to_path_buf(),
-        manifest_path.to_path_buf(),
-    );
-    let mut manifest = service.load_manifest()?;
-    service.refresh(&mut manifest)?;
-    manifest.save(manifest_path)?;
-    let report = service.report_with(&mut Prober::new(), &manifest, None)?;
-    output::print_dependency_summary(&report);
-    Ok(())
+pub(crate) fn print_readiness_summary(service: &DependencyService) {
+    let Some(mut session) = open_session(service) else {
+        return;
+    };
+    match session.report(None) {
+        Ok(report) => output::print_dependency_summary(&report),
+        Err(error) => warn_dependency_error(error),
+    }
 }
 
 /// Refresh analysis and attach the current readiness label to inventory rows.
-pub(crate) fn annotate_rows(
-    skills_dir: &Path,
-    manifest_path: &Path,
-    rows: &mut [crate::tui::ListItem],
-) -> Result<()> {
-    let service = DependencyService::with_manifest_path(
-        skills_dir.to_path_buf(),
-        manifest_path.to_path_buf(),
-    );
-    let mut manifest = service.load_manifest()?;
-    service.refresh(&mut manifest)?;
-    manifest.save(manifest_path)?;
-    let report = service.report_with(&mut Prober::new(), &manifest, None)?;
+pub(crate) fn annotate_rows(session: &mut DependencySession, rows: &mut [crate::tui::ListItem]) {
+    let report = match session.report(None) {
+        Ok(report) => report,
+        Err(error) => {
+            warn_dependency_error(error);
+            return;
+        }
+    };
     for row in rows {
         row.readiness = if row.removable {
-            report
-                .skills
-                .iter()
-                .find(|skill| skill.name == row.name)
-                .map(|skill| skill.readiness.as_str().to_string())
-                .unwrap_or_else(|| Readiness::None.as_str().to_string())
+            Some(
+                report
+                    .skills
+                    .iter()
+                    .find(|skill| skill.name == row.name)
+                    .map(|skill| skill.readiness)
+                    .unwrap_or(Readiness::None),
+            )
         } else {
-            Readiness::None.as_str().to_string()
+            Some(Readiness::None)
         };
     }
-    Ok(())
 }
 
 /// Interactively confirm and install the installable dependencies of one skill.
-pub(crate) fn install_for_skill(
-    skills_dir: &Path,
-    manifest_path: &Path,
-    name: &str,
-) -> Result<String> {
-    let service = DependencyService::with_manifest_path(
-        skills_dir.to_path_buf(),
-        manifest_path.to_path_buf(),
-    );
-    let mut manifest = service.load_manifest()?;
-    service.refresh(&mut manifest)?;
-    manifest.save(manifest_path)?;
-    let mut prober = Prober::new();
-    let candidates = service.install_candidates(&manifest, &mut prober, Some(name))?;
+pub(crate) fn install_for_skill(session: &mut DependencySession, name: &str) -> Result<String> {
+    let candidates = session.install_candidates(Some(&[name.to_string()]))?;
     if candidates.is_empty() {
         return Ok(format!("{name}: no installable dependencies"));
     }
-    let mut approved = Vec::new();
-    for candidate in candidates {
-        if output::confirm_install(&candidate)? {
-            approved.push(candidate);
-        }
-    }
-    if approved.is_empty() {
+    let outcomes = session.fix_interactive(
+        candidates,
+        output::confirm_install,
+        output::print_fix_outcome,
+    )?;
+    if outcomes.is_empty() {
         return Ok(format!("{name}: installation cancelled"));
     }
-    let outcomes = service.fix_with(
-        &approved,
-        Consent::Interactive,
-        "",
-        &mut prober,
-        DependencyService::execute_install,
-    )?;
-    output::print_fix_outcomes(&outcomes);
     let installed = outcomes.iter().filter(|outcome| outcome.installed).count();
     Ok(format!("{name}: installed {installed} dependency(ies)"))
 }

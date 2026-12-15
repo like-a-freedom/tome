@@ -1,12 +1,9 @@
 use anyhow::Result;
-use std::io::Write;
 use std::path::Path;
 
-use crate::core::deps::install::Consent;
-use crate::core::deps::probe::Prober;
 use crate::output;
 use crate::services::DependencyService;
-use crate::services::deps_service::exit_code;
+use crate::services::deps_service::{DependencySession, exit_code};
 use crate::tui::interactive_available;
 
 enum FixMode {
@@ -15,7 +12,7 @@ enum FixMode {
     Trusted(String),
 }
 
-/// Thin adapter: CLI args → DependencyService → output and exit code.
+/// Thin adapter: CLI args → DependencyService session → output and exit code.
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
     name: Option<&str>,
@@ -23,23 +20,15 @@ pub fn execute(
     yes: bool,
     trust_source: Option<&str>,
     json: bool,
-    no_deps: bool,
     skills_dir: &Path,
     manifest_path: &Path,
 ) -> Result<i32> {
-    if no_deps {
-        return Ok(0);
-    }
-
     let service = DependencyService::with_manifest_path(
         skills_dir.to_path_buf(),
         manifest_path.to_path_buf(),
     );
-    let mut manifest = service.load_manifest()?;
-    service.refresh(&mut manifest)?;
-    manifest.save(manifest_path)?;
+    let mut session = service.open()?;
 
-    let mut prober = Prober::new();
     if fix {
         let mode = if yes {
             trust_source
@@ -50,10 +39,10 @@ pub fn execute(
         } else {
             FixMode::Diagnostics
         };
-        run_fix(&service, &manifest, &mut prober, name, mode)?;
+        run_fix(&mut session, name, mode)?;
     }
 
-    let report = service.report_with(&mut prober, &manifest, name)?;
+    let report = session.report(name)?;
     if json {
         println!("{}", output::doctor_json(&report)?);
     } else {
@@ -62,51 +51,26 @@ pub fn execute(
     Ok(exit_code(&report))
 }
 
-fn run_fix(
-    service: &DependencyService,
-    manifest: &crate::core::manifest::Manifest,
-    prober: &mut Prober,
-    name: Option<&str>,
-    mode: FixMode,
-) -> Result<()> {
-    let candidates = service.install_candidates(manifest, prober, name)?;
+fn run_fix(session: &mut DependencySession, name: Option<&str>, mode: FixMode) -> Result<()> {
+    let names = name.map(|name| vec![name.to_string()]);
     match mode {
         FixMode::Diagnostics => {
-            println!("Diagnostics only: use --fix --yes --trust-source owner/repo to install.");
+            eprintln!("Diagnostics only: use --fix --yes --trust-source owner/repo to install.");
         }
         FixMode::Trusted(source) => {
-            let outcomes = service.fix_with(
-                &candidates,
-                Consent::TrustedSource,
-                &source,
-                prober,
-                DependencyService::execute_install,
-            )?;
+            let candidates = session.install_candidates(names.as_deref())?;
+            let outcomes = session.fix_trusted(&candidates, &source, |candidate| {
+                output::print_install_details(candidate);
+            })?;
             output::print_fix_outcomes(&outcomes);
         }
         FixMode::Interactive => {
-            let mut approved = Vec::new();
-            for candidate in candidates {
-                println!(
-                    "Install {} for {}? [y/N]",
-                    candidate.plan.display_command(),
-                    candidate.command
-                );
-                std::io::stdout().flush()?;
-                let mut answer = String::new();
-                std::io::stdin().read_line(&mut answer)?;
-                if answer.trim().eq_ignore_ascii_case("y") {
-                    approved.push(candidate);
-                }
-            }
-            let outcomes = service.fix_with(
-                &approved,
-                Consent::Interactive,
-                "",
-                prober,
-                DependencyService::execute_install,
+            let candidates = session.install_candidates(names.as_deref())?;
+            session.fix_interactive(
+                candidates,
+                output::confirm_install,
+                output::print_fix_outcome,
             )?;
-            output::print_fix_outcomes(&outcomes);
         }
     }
     Ok(())

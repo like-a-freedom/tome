@@ -107,10 +107,6 @@ pub enum Commands {
         /// Emit machine-readable diagnostics
         #[arg(long)]
         json: bool,
-
-        /// Skip dependency analysis and checks
-        #[arg(long)]
-        no_deps: bool,
     },
 
     /// Print the embedded agent manual (core, or a topic)
@@ -170,12 +166,10 @@ mod tests {
                 yes,
                 trust_source,
                 json,
-                no_deps,
             } => {
                 assert_eq!(name.as_deref(), Some("demo"));
                 assert!(fix && yes && json);
                 assert_eq!(trust_source.as_deref(), Some("owner/repo"));
-                assert!(!no_deps);
             }
             other => panic!("wrong command: {other:?}"),
         }
@@ -184,7 +178,7 @@ mod tests {
     #[test]
     fn test_doctor_yes_requires_fix() {
         assert!(Cli::try_parse_from(["tome", "doctor", "--yes"]).is_err());
-        assert!(Cli::try_parse_from(["tome", "doctor", "--no-deps"]).is_ok());
+        assert!(Cli::try_parse_from(["tome", "doctor"]).is_ok());
     }
 
     #[test]

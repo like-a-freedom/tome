@@ -1,3 +1,4 @@
+use crate::core::deps::probe::Readiness;
 use crate::style::display_width;
 use anyhow::{Context, Result, bail};
 use crossterm::{
@@ -38,7 +39,7 @@ pub struct ListItem {
     pub source: String,
     pub version: String,
     pub status: String,
-    pub readiness: String,
+    pub readiness: Option<Readiness>,
     pub selected: bool,
     /// Tome owns this skill and may remove it; untracked directories are read-only.
     pub removable: bool,
@@ -76,8 +77,8 @@ trait Entry {
     fn status(&self) -> &str {
         ""
     }
-    fn readiness(&self) -> &str {
-        ""
+    fn readiness(&self) -> Option<Readiness> {
+        None
     }
     fn removable(&self) -> bool;
 }
@@ -120,8 +121,8 @@ impl Entry for ListItem {
     fn status(&self) -> &str {
         &self.status
     }
-    fn readiness(&self) -> &str {
-        &self.readiness
+    fn readiness(&self) -> Option<Readiness> {
+        self.readiness
     }
     fn removable(&self) -> bool {
         self.removable
@@ -149,13 +150,14 @@ fn apply_filter<T: Entry>(items: &[T], query: &str) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(_, item)| {
+            let readiness = item.readiness().map(Readiness::as_str).unwrap_or("");
             let fields = [
                 item.name(),
                 item.description(),
                 item.source(),
                 item.version(),
                 item.status(),
-                item.readiness(),
+                readiness,
             ]
             .map(str::to_lowercase);
             query
@@ -411,20 +413,17 @@ fn status_ink(status: &str) -> Ink {
     }
 }
 
-fn readiness_ink(readiness: &str) -> Ink {
-    match readiness.to_ascii_lowercase().as_str() {
-        "ready" => Ink::Ok,
-        "unknown" => Ink::Warn,
-        "missing" | "incompatible" | "conflict" => Ink::Danger,
-        _ => Ink::Dim,
+fn readiness_ink(readiness: Readiness) -> Ink {
+    match readiness {
+        Readiness::Ready => Ink::Ok,
+        Readiness::Unknown => Ink::Warn,
+        Readiness::Missing | Readiness::Incompatible | Readiness::Conflict => Ink::Danger,
+        Readiness::None => Ink::Dim,
     }
 }
 
-fn needs_install(readiness: &str) -> bool {
-    matches!(
-        readiness.to_ascii_lowercase().as_str(),
-        "missing" | "incompatible" | "conflict" | "unknown"
-    )
+fn needs_install(readiness: Readiness) -> bool {
+    matches!(readiness, Readiness::Missing | Readiness::Incompatible)
 }
 
 fn rule_line(label: &str, width: usize) -> String {
@@ -454,14 +453,10 @@ fn detail_lines<T: Entry>(item: &T, width: usize) -> Vec<Vec<Span>> {
         ],
         vec![
             span("  Readiness ", Ink::Dim),
-            span(
-                if item.readiness().is_empty() {
-                    "—".to_string()
-                } else {
-                    item.readiness().to_string()
-                },
-                readiness_ink(item.readiness()),
-            ),
+            match item.readiness() {
+                Some(readiness) => span(readiness.as_str(), readiness_ink(readiness)),
+                None => span("—", Ink::Dim),
+            },
         ],
         Vec::new(),
         vec![span("  Description", Ink::Dim)],
@@ -598,7 +593,7 @@ fn build_render_buffer<T: Entry>(items: &[T], state: &TuiState, _desc_width: usi
     lines.push(vec![span(
         match state.mode {
             ListMode::Manage => "Space mark · x remove · i install deps · d details · q close",
-            ListMode::Browse => "d details · i install deps · / search · q close",
+            ListMode::Browse => "d details · / search · q close",
             ListMode::Select if width < WIDE_COLS => "Space toggle · a/n all/none · Tab selected",
             ListMode::Select => "Space toggle · a/n all/none · Tab selected · Enter continue",
             ListMode::Review if width < WIDE_COLS => "y remove ALL · Enter/q cancel · b back",
@@ -671,12 +666,11 @@ fn build_render_buffer<T: Entry>(items: &[T], state: &TuiState, _desc_width: usi
                     ));
                     row.push(span("  ", Ink::Plain));
                     let readiness = item.readiness();
-                    if !readiness.is_empty() {
-                        row.push(span(readiness.to_string(), readiness_ink(readiness)));
+                    if let Some(readiness) = readiness {
+                        let text = readiness.as_str();
+                        row.push(span(text, readiness_ink(readiness)));
                         row.push(span(
-                            " ".repeat(
-                                READINESS_COL_WIDTH.saturating_sub(display_width(readiness)),
-                            ),
+                            " ".repeat(READINESS_COL_WIDTH.saturating_sub(display_width(text))),
                             Ink::Plain,
                         ));
                     }
@@ -789,10 +783,7 @@ fn build_render_buffer<T: Entry>(items: &[T], state: &TuiState, _desc_width: usi
                     )]
                 }
             }
-            ListMode::Browse => vec![span(
-                "d details · i install deps · / search · q close",
-                Ink::Dim,
-            )],
+            ListMode::Browse => vec![span("d details · / search · q close", Ink::Dim)],
             ListMode::Review => vec![
                 span("y", Ink::Accent),
                 span(format!(" remove {} reviewed", items.len()), Ink::Plain),
@@ -983,17 +974,27 @@ fn handle_key<T: Entry>(
             }
             None
         }
-        KeyCode::Char('i') if matches!(state.mode, ListMode::Browse | ListMode::Manage) => {
+        KeyCode::Char('i') if state.mode == ListMode::Manage => {
             let &i = state.filtered.get(state.cursor)?;
-            let readiness = items[i].readiness().to_string();
-            if needs_install(&readiness) {
+            let Some(readiness) = items[i].readiness() else {
+                state.notice = Some(format!(
+                    "{}: dependency checks unavailable",
+                    items[i].name()
+                ));
+                return None;
+            };
+            if needs_install(readiness) {
                 state.install_deps = true;
                 return Some(Ok(()));
             }
-            let message = if readiness.is_empty() {
-                "dependency checks unavailable"
-            } else {
-                "no missing dependencies"
+            let message = match readiness {
+                Readiness::Ready => "no missing dependencies",
+                Readiness::Unknown => "dependency version cannot be verified",
+                Readiness::Conflict => "resolve the dependency conflict first",
+                Readiness::None => "no dependencies detected",
+                Readiness::Missing | Readiness::Incompatible => {
+                    unreachable!("installable readiness handled above")
+                }
             };
             state.notice = Some(format!("{}: {message}", items[i].name()));
             None
@@ -3011,12 +3012,12 @@ mod tests {
 
     // === dependency readiness ===
 
-    fn dependency_item(name: &str, readiness: &str) -> ListItem {
+    fn dependency_item(name: &str, readiness: Readiness) -> ListItem {
         ListItem {
             name: name.into(),
             source: "owner/repo".into(),
             status: "tracked".into(),
-            readiness: readiness.into(),
+            readiness: Some(readiness),
             removable: true,
             ..ListItem::default()
         }
@@ -3024,7 +3025,7 @@ mod tests {
 
     #[test]
     fn wide_row_shows_dependency_readiness() {
-        let items = vec![dependency_item("giftsofprometheus", "missing")];
+        let items = vec![dependency_item("giftsofprometheus", Readiness::Missing)];
         let state = TuiState::new(1, 14);
         let frame = plain_frame(&build_render_buffer(&items, &state, 0));
         let row = frame.lines().nth(5).unwrap();
@@ -3034,7 +3035,7 @@ mod tests {
 
     #[test]
     fn details_show_dependency_readiness() {
-        let items = vec![dependency_item("skill", "incompatible")];
+        let items = vec![dependency_item("skill", Readiness::Incompatible)];
         let mut state = manage_state(items.len());
         state.details = true;
         let frame = plain_frame(&build_render_buffer(&items, &state, 0));
@@ -3045,8 +3046,8 @@ mod tests {
     #[test]
     fn filter_matches_dependency_readiness() {
         let items = vec![
-            dependency_item("one", "ready"),
-            dependency_item("two", "missing"),
+            dependency_item("one", Readiness::Ready),
+            dependency_item("two", Readiness::Missing),
         ];
         let mut state = TuiState::new(items.len(), 10);
         state.filter.query = "missing".into();
@@ -3057,8 +3058,8 @@ mod tests {
     #[test]
     fn install_key_requests_install_for_focused_unmet_skill() {
         let mut items = vec![
-            dependency_item("other", "missing"),
-            dependency_item("giftsofprometheus", "missing"),
+            dependency_item("other", Readiness::Missing),
+            dependency_item("giftsofprometheus", Readiness::Missing),
         ];
         let mut state = manage_state(items.len());
         state.cursor = 1;
@@ -3073,8 +3074,17 @@ mod tests {
     }
 
     #[test]
+    fn install_key_is_manage_only() {
+        let mut items = vec![dependency_item("ready-skill", Readiness::Missing)];
+        let mut state = TuiState::new(items.len(), 10);
+        state.mode = ListMode::Browse;
+        assert!(handle_key(key(KeyCode::Char('i')), &mut items, &mut state).is_none());
+        assert_eq!(exit_outcome(Ok(()), &state), ListOutcome::Accepted);
+    }
+
+    #[test]
     fn install_key_notices_when_focused_skill_is_ready() {
-        let mut items = vec![dependency_item("ready-skill", "ready")];
+        let mut items = vec![dependency_item("ready-skill", Readiness::Ready)];
         let mut state = manage_state(items.len());
         let result = handle_key(key(KeyCode::Char('i')), &mut items, &mut state);
         assert!(result.is_none());
@@ -3087,6 +3097,42 @@ mod tests {
                 .contains("no missing dependencies"),
             "{:?}",
             state.notice
+        );
+    }
+
+    #[test]
+    fn install_key_does_not_offer_unknown_or_conflict_repairs() {
+        for (readiness, expected) in [
+            (Readiness::Unknown, "cannot be verified"),
+            (Readiness::Conflict, "conflict"),
+        ] {
+            let mut items = vec![dependency_item("skill", readiness)];
+            let mut state = manage_state(items.len());
+            assert!(handle_key(key(KeyCode::Char('i')), &mut items, &mut state).is_none());
+            assert_eq!(exit_outcome(Ok(()), &state), ListOutcome::Accepted);
+            assert!(
+                state.notice.as_deref().unwrap_or("").contains(expected),
+                "{:?}",
+                state.notice
+            );
+        }
+    }
+
+    #[test]
+    fn install_key_explains_unavailable_checks_without_readiness() {
+        let mut items = vec![ListItem {
+            name: "skill".into(),
+            removable: true,
+            ..ListItem::default()
+        }];
+        let mut state = manage_state(items.len());
+        assert!(handle_key(key(KeyCode::Char('i')), &mut items, &mut state).is_none());
+        assert!(
+            state
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("checks unavailable")
         );
     }
 }

@@ -146,3 +146,83 @@ impl fmt::Display for VersionConstraint {
         write!(formatter, "{}{}", self.op, self.version)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_parses_dotted_numbers() {
+        let version = Version::parse("1.2.3").unwrap();
+        assert_eq!(version.components, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn version_parses_partial_version() {
+        let version = Version::parse("22.12").unwrap();
+        assert_eq!(version.components, vec![22, 12]);
+    }
+
+    #[test]
+    fn version_rejects_non_numeric_components() {
+        assert!(Version::parse("22.x").is_err());
+    }
+
+    #[test]
+    fn partial_version_equals_zero_padded_version() {
+        let partial = Version::parse("3.11").unwrap();
+        let padded = Version::parse("3.11.0").unwrap();
+        assert_eq!(partial, padded);
+    }
+
+    #[test]
+    fn version_compares_component_wise() {
+        let older = Version::parse("3.10.9").unwrap();
+        let newer = Version::parse("3.11").unwrap();
+        assert!(older < newer);
+        assert!(newer > older);
+    }
+
+    #[test]
+    fn operator_parses_all_supported_forms() {
+        assert_eq!(Operator::parse("=").unwrap(), Operator::Eq);
+        assert_eq!(Operator::parse("<").unwrap(), Operator::Lt);
+        assert_eq!(Operator::parse("<=").unwrap(), Operator::Le);
+        assert_eq!(Operator::parse(">").unwrap(), Operator::Gt);
+        assert_eq!(Operator::parse(">=").unwrap(), Operator::Ge);
+        assert!(Operator::parse("~=").is_err());
+    }
+
+    #[test]
+    fn constraint_parses_operator_and_version() {
+        let constraint = VersionConstraint::parse(">=22.12").unwrap();
+        assert_eq!(constraint.op, Operator::Ge);
+        assert_eq!(constraint.version, Version::parse("22.12").unwrap());
+    }
+
+    #[test]
+    fn constraint_without_operator_defaults_to_equality() {
+        let constraint = VersionConstraint::parse("2.60.0").unwrap();
+        assert_eq!(constraint.op, Operator::Eq);
+    }
+
+    #[test]
+    fn constraint_checks_satisfaction() {
+        let installed = Version::parse("22.15.0").unwrap();
+        assert!(
+            VersionConstraint::parse(">=22.12")
+                .unwrap()
+                .is_satisfied_by(&installed)
+        );
+        assert!(
+            !VersionConstraint::parse("<22")
+                .unwrap()
+                .is_satisfied_by(&installed)
+        );
+        assert!(
+            VersionConstraint::parse("=22.15.0")
+                .unwrap()
+                .is_satisfied_by(&installed)
+        );
+    }
+}

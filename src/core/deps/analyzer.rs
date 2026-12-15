@@ -1,11 +1,12 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 use super::discovery;
 use super::{Conflict, PackageRef, Requirement, intersect_requirements};
-use crate::core::spec::parse_declarations;
+use crate::core::spec::{parse_declarations, split_frontmatter};
 
-pub const ANALYZER_VERSION: u32 = 1;
+pub const ANALYZER_VERSION: u32 = 2;
 
 /// A command mapped to a package, with the evidence that established it.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -18,9 +19,13 @@ pub struct InstallMapping {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SkillAnalysis {
+    /// All effective requirements for this skill, preserving provenance and
+    /// conflicting constraints so reports can list every source.
     pub requirements: Vec<Requirement>,
     pub conflicts: Vec<Conflict>,
     pub installs: Vec<InstallMapping>,
+    #[serde(default)]
+    pub hints: Vec<String>,
     pub content_hash: String,
     pub analyzer_version: u32,
 }
@@ -41,28 +46,32 @@ pub fn content_hash(content: &str) -> String {
 /// as a fallback. No model, network or shell execution.
 pub fn analyze(content: &str) -> Result<SkillAnalysis> {
     let declarations = parse_declarations(content)?;
-    let body = content.splitn(3, "---").nth(2).unwrap_or(content);
+    let body = split_frontmatter(content)
+        .map(|(_, body)| body)
+        .unwrap_or(content);
     let discovered = discovery::discover(body)?;
 
-    let mut annotated = Vec::new();
-    for requirement in declarations.requirements {
-        annotated.push((requirement, "declaration".to_string()));
-    }
-    for requirement in discovered.requirements {
-        annotated.push((requirement, "inferred".to_string()));
-    }
-
-    let requirements = annotated
+    let declared_commands = declarations
+        .requirements
         .iter()
-        .map(|(requirement, _)| requirement.clone())
-        .collect::<Vec<_>>();
-    let (merged, mut conflicts) = intersect_requirements(&requirements);
-    for conflict in &mut conflicts {
-        conflict.requirements = annotated
-            .iter()
-            .filter(|(requirement, _)| requirement.command == conflict.command)
-            .map(|(_, source)| source.clone())
-            .collect();
+        .map(|requirement| requirement.command.clone())
+        .collect::<HashSet<_>>();
+    let mut requirements = declarations.requirements;
+    for requirement in discovered.requirements {
+        if declared_commands.contains(&requirement.command) {
+            continue;
+        }
+        if !requirements.contains(&requirement) {
+            requirements.push(requirement);
+        }
+    }
+    let (_, conflicts) = intersect_requirements(&requirements);
+
+    let mut hints = declarations.hints;
+    for hint in discovered.hints {
+        if !hints.contains(&hint) {
+            hints.push(hint);
+        }
     }
 
     let mut installs = Vec::new();
@@ -90,9 +99,10 @@ pub fn analyze(content: &str) -> Result<SkillAnalysis> {
     }
 
     Ok(SkillAnalysis {
-        requirements: merged,
+        requirements,
         conflicts,
         installs,
+        hints,
         content_hash: content_hash(content),
         analyzer_version: ANALYZER_VERSION,
     })
@@ -131,6 +141,18 @@ Requires git >=2.
             .collect::<Vec<_>>();
         assert!(commands.contains(&"node"));
         assert!(commands.contains(&"git"));
+        let node = analysis
+            .requirements
+            .iter()
+            .find(|requirement| requirement.command == "node")
+            .unwrap();
+        assert!(node.declared);
+        let git = analysis
+            .requirements
+            .iter()
+            .find(|requirement| requirement.command == "git")
+            .unwrap();
+        assert!(!git.declared);
     }
 
     #[test]
@@ -155,8 +177,23 @@ Requires git >=2.
     }
 
     #[test]
-    fn analysis_reports_both_sources_of_a_conflict() {
+    fn declarations_override_inferred_requirements_for_the_same_command() {
         let content = "---\nname: demo\ndescription: demo\nmetadata:\n  tome.requires: |\n    node >=22\n---\n\nRequires node <20.\n";
+        let analysis = analyze(content).unwrap();
+        assert!(analysis.conflicts.is_empty());
+        let nodes = analysis
+            .requirements
+            .iter()
+            .filter(|requirement| requirement.command == "node")
+            .collect::<Vec<_>>();
+        assert_eq!(nodes.len(), 1);
+        assert!(nodes[0].declared);
+        assert_eq!(nodes[0].constraints.len(), 1);
+    }
+
+    #[test]
+    fn single_skill_conflict_keeps_both_sources_and_constraints() {
+        let content = "---\nname: demo\ndescription: demo\nmetadata:\n  tome.requires: |\n    node >=22\n    node <20\n---\n";
         let analysis = analyze(content).unwrap();
         assert_eq!(analysis.conflicts.len(), 1);
         assert_eq!(analysis.conflicts[0].command, "node");
@@ -164,21 +201,28 @@ Requires git >=2.
             analysis.conflicts[0]
                 .requirements
                 .iter()
-                .any(|s| s.contains("declaration"))
+                .any(|source| source.contains("declared") && source.contains("node >=22"))
         );
         assert!(
             analysis.conflicts[0]
                 .requirements
                 .iter()
-                .any(|s| s.contains("inferred"))
+                .any(|source| source.contains("declared") && source.contains("node <20"))
         );
     }
 
     #[test]
-    fn conflicted_command_is_not_in_merged_requirements() {
-        let content = "---\nname: demo\ndescription: demo\nmetadata:\n  tome.requires: |\n    node >=22\n---\n\nRequires node <20.\n";
+    fn analysis_stores_incidental_mentions_as_hints_only() {
+        let content = "---\nname: demo\ndescription: demo\ncompatibility: node 20+\n---\n\nOlder examples used node >=14.\n";
         let analysis = analyze(content).unwrap();
-        assert!(!analysis.requirements.iter().any(|r| r.command == "node"));
+        assert!(
+            !analysis
+                .requirements
+                .iter()
+                .any(|requirement| requirement.command == "node")
+        );
+        assert!(analysis.hints.iter().any(|hint| hint == "node 20+"));
+        assert!(analysis.hints.iter().any(|hint| hint.contains("node >=14")));
     }
 
     #[test]

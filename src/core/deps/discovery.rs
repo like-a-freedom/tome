@@ -20,6 +20,51 @@ pub struct InferredInstall {
 pub struct Discovery {
     pub requirements: Vec<Requirement>,
     pub installs: Vec<InferredInstall>,
+    pub hints: Vec<String>,
+}
+
+const SETUP_HEADINGS: &[&str] = &[
+    "setup",
+    "install",
+    "requirement",
+    "prerequisite",
+    "dependenc",
+    "quick start",
+    "getting started",
+];
+
+const SETUP_PROSE_PREFIXES: &[&str] = &[
+    "requires ",
+    "require ",
+    "requires:",
+    "require:",
+    "needs ",
+    "needed:",
+    "must have ",
+    "prerequisite",
+];
+
+struct DiscoveryBlock {
+    setup: bool,
+    lines: Vec<String>,
+}
+
+fn is_setup_heading(line: &str) -> bool {
+    let heading = line
+        .trim_start()
+        .trim_start_matches('#')
+        .trim()
+        .to_ascii_lowercase();
+    SETUP_HEADINGS
+        .iter()
+        .any(|keyword| heading.contains(keyword))
+}
+
+fn is_setup_prose(line: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    SETUP_PROSE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
 }
 
 /// Deterministically extract setup requirements and check/install mappings
@@ -27,16 +72,24 @@ pub struct Discovery {
 pub fn discover(body: &str) -> Result<Discovery> {
     let mut discovery = Discovery::default();
 
-    for line in body.lines() {
-        for requirement in version_requirements(line) {
-            add_requirement(&mut discovery, requirement);
-        }
-    }
-
     for block in blocks(body) {
+        for line in &block.lines {
+            let recognized = block.setup || is_setup_prose(line);
+            if recognized {
+                for requirement in version_requirements(line) {
+                    add_requirement(&mut discovery, requirement);
+                }
+            } else if !version_requirements(line).is_empty() || mentions_known_command(line) {
+                add_hint(&mut discovery, line);
+            }
+        }
+        if !block.setup {
+            continue;
+        }
+
         let mut checks = Vec::new();
         let mut installs = Vec::new();
-        for line in &block {
+        for line in &block.lines {
             let tokens = clean_tokens(line);
             checks.extend(command_checks(&tokens));
             installs.extend(install_commands(&tokens));
@@ -54,7 +107,7 @@ pub fn discover(body: &str) -> Result<Discovery> {
             discovery.installs.push(InferredInstall {
                 command: checks[0].clone(),
                 package: installs[0].clone(),
-                evidence: block.join("\n"),
+                evidence: block.lines.join("\n"),
             });
         }
     }
@@ -68,32 +121,67 @@ fn add_requirement(discovery: &mut Discovery, requirement: Requirement) {
     }
 }
 
-/// Fenced code blocks and prose paragraphs, each kept as one setup block.
-fn blocks(body: &str) -> Vec<Vec<String>> {
+fn add_hint(discovery: &mut Discovery, line: &str) {
+    let hint = line.trim().to_string();
+    if !hint.is_empty() && !discovery.hints.contains(&hint) {
+        discovery.hints.push(hint);
+    }
+}
+
+fn mentions_known_command(line: &str) -> bool {
+    clean_tokens(line)
+        .iter()
+        .any(|token| normalize_command(token).is_some())
+}
+
+/// Fenced code blocks and prose paragraphs, each kept as one setup block with
+/// the setup-section context in which it appeared.
+fn blocks(body: &str) -> Vec<DiscoveryBlock> {
     let mut result = Vec::new();
     let mut current = Vec::new();
+    let mut current_setup = false;
+    let mut setup_section = false;
     let mut in_fence = false;
+    let flush = |result: &mut Vec<DiscoveryBlock>, current: &mut Vec<String>, setup: bool| {
+        if !current.is_empty() {
+            result.push(DiscoveryBlock {
+                setup,
+                lines: std::mem::take(current),
+            });
+        }
+    };
     for line in body.lines() {
         if line.trim_start().starts_with("```") {
             if in_fence {
-                result.push(std::mem::take(&mut current));
+                flush(&mut result, &mut current, current_setup);
+            } else {
+                flush(&mut result, &mut current, current_setup);
+                current_setup = setup_section;
             }
             in_fence = !in_fence;
             continue;
         }
         if in_fence {
             current.push(line.to_string());
-        } else if line.trim().is_empty() {
-            if !current.is_empty() {
-                result.push(std::mem::take(&mut current));
-            }
-        } else if !line.trim_start().starts_with('#') {
-            current.push(line.to_string());
+            continue;
         }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            flush(&mut result, &mut current, current_setup);
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            flush(&mut result, &mut current, current_setup);
+            setup_section = is_setup_heading(line);
+            current_setup = setup_section;
+            continue;
+        }
+        if current.is_empty() {
+            current_setup = setup_section || is_setup_prose(line);
+        }
+        current.push(line.to_string());
     }
-    if !current.is_empty() {
-        result.push(current);
-    }
+    flush(&mut result, &mut current, current_setup);
     result
 }
 
@@ -296,6 +384,28 @@ npm install -g only-one-package
         let body = "In a blog post we once ran npm install -g some-random-tool.\n";
         let discovery = discover(body).unwrap();
         assert!(discovery.installs.is_empty());
+        assert!(discovery.requirements.is_empty());
+        assert_eq!(
+            discovery.hints,
+            vec!["In a blog post we once ran npm install -g some-random-tool."]
+        );
+    }
+
+    #[test]
+    fn incidental_version_mention_is_a_hint_not_a_requirement() {
+        let body = "Older examples used node >=14 in a talk.\n";
+        let discovery = discover(body).unwrap();
+        assert!(discovery.requirements.is_empty());
+        assert_eq!(discovery.hints.len(), 1);
+    }
+
+    #[test]
+    fn setup_prose_without_heading_still_infers_a_requirement() {
+        let body = "Requires node >=22.12 to run.\n";
+        let discovery = discover(body).unwrap();
+        assert_eq!(discovery.requirements.len(), 1);
+        assert_eq!(discovery.requirements[0].command, "node");
+        assert!(!discovery.requirements[0].declared);
     }
 
     #[test]

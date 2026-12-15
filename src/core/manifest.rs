@@ -176,6 +176,20 @@ impl Manifest {
         self.analysis.get(name)
     }
 
+    /// Dependency analyses for tracked skills, ordered by skill name.
+    pub fn analysis_entries(&self) -> Vec<(&str, &SkillAnalysis)> {
+        let mut names = self.skills.keys().collect::<Vec<_>>();
+        names.sort();
+        names
+            .into_iter()
+            .filter_map(|name| {
+                self.analysis
+                    .get(name)
+                    .map(|analysis| (name.as_str(), analysis))
+            })
+            .collect()
+    }
+
     pub fn remove_skill(&mut self, name: &str) -> Option<SkillEntry> {
         let removed = self.skills.remove(name);
         self.analysis.remove(name);
@@ -357,6 +371,33 @@ mod tests {
         let manifest = Manifest::new();
         let json = serde_json::to_string(&manifest).unwrap();
         assert!(!json.contains("analysis"));
+    }
+
+    #[test]
+    fn test_analysis_entries_are_sorted_by_skill_name() {
+        let analysis =
+            crate::core::deps::analyzer::analyze("---\nname: demo\ndescription: demo\n---\n")
+                .unwrap();
+        let mut manifest = Manifest::new();
+        for name in ["zeta", "alpha"] {
+            manifest.add_skill(
+                name,
+                SkillEntry::new(
+                    "owner/repo",
+                    name,
+                    &crate::testutil::make_fm(name),
+                    "c",
+                    "r",
+                ),
+            );
+            manifest.set_analysis(name, analysis.clone());
+        }
+        let names = manifest
+            .analysis_entries()
+            .into_iter()
+            .map(|(name, _)| name.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["alpha", "zeta"]);
     }
 
     #[test]

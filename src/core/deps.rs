@@ -15,6 +15,9 @@ use version::{Version, VersionConstraint};
 pub struct Requirement {
     pub command: String,
     pub constraints: Vec<VersionConstraint>,
+    /// True when the author declared this requirement; false when inferred.
+    #[serde(default)]
+    pub declared: bool,
 }
 
 impl Requirement {
@@ -34,7 +37,16 @@ impl Requirement {
         Ok(Self {
             command,
             constraints,
+            declared: false,
         })
+    }
+
+    pub fn provenance(&self) -> &'static str {
+        if self.declared {
+            "declared"
+        } else {
+            "inferred"
+        }
     }
 }
 
@@ -53,7 +65,7 @@ impl fmt::Display for Requirement {
     }
 }
 
-fn is_safe_command(command: &str) -> bool {
+pub(crate) fn is_safe_command(command: &str) -> bool {
     if command.is_empty() {
         return false;
     }
@@ -143,120 +155,104 @@ pub fn intersect_requirements(requirements: &[Requirement]) -> (Vec<Requirement>
             merged.push(Requirement {
                 command,
                 constraints,
+                declared: group.iter().any(|requirement| requirement.declared),
             });
         } else {
             conflicts.push(Conflict {
                 command,
-                requirements: group.iter().map(ToString::to_string).collect(),
+                requirements: group
+                    .iter()
+                    .map(|requirement| format!("{}: {requirement}", requirement.provenance()))
+                    .collect(),
             });
         }
     }
     (merged, conflicts)
 }
 
-/// A satisfiable set always has a witness at one of its own bounds. Numeric
-/// version constraints are simple comparisons, so testing the zero version,
-/// each bound and its successor covers every non-empty interval.
+fn satisfies_all(candidate: &Version, constraints: &[VersionConstraint]) -> bool {
+    constraints
+        .iter()
+        .all(|constraint| constraint.is_satisfied_by(candidate))
+}
+
+/// Version tuples are densely ordered: between any two distinct versions there
+/// is always another version (append components). Satisfiability therefore
+/// reduces to an explicit equality value or a non-empty lower/upper interval.
 fn is_satisfiable(constraints: &[VersionConstraint]) -> bool {
-    let mut candidates = vec![Version {
-        components: vec![0],
-    }];
-    for constraint in constraints {
-        candidates.push(constraint.version.clone());
-        let mut successor = constraint.version.clone();
-        if let Some(last) = successor.components.last_mut() {
-            *last += 1;
-        } else {
-            successor.components.push(1);
-        }
-        candidates.push(successor);
+    use version::Operator;
+    let equality = constraints
+        .iter()
+        .find(|constraint| constraint.op == Operator::Eq);
+    if let Some(equality) = equality {
+        return satisfies_all(&equality.version, constraints);
     }
-    candidates.iter().any(|candidate| {
-        constraints
-            .iter()
-            .all(|constraint| constraint.is_satisfied_by(candidate))
-    })
+
+    let mut lower: Option<(Version, bool)> = None; // (version, inclusive)
+    let mut upper: Option<(Version, bool)> = None;
+    for constraint in constraints {
+        match constraint.op {
+            Operator::Eq => unreachable!("equality handled above"),
+            Operator::Gt | Operator::Ge => {
+                let inclusive = constraint.op == Operator::Ge;
+                lower = match lower {
+                    None => Some((constraint.version.clone(), inclusive)),
+                    Some((current, current_inclusive)) => {
+                        match constraint.version.compare(&current) {
+                            std::cmp::Ordering::Greater => {
+                                Some((constraint.version.clone(), inclusive))
+                            }
+                            std::cmp::Ordering::Equal => {
+                                Some((current, current_inclusive && inclusive))
+                            }
+                            std::cmp::Ordering::Less => Some((current, current_inclusive)),
+                        }
+                    }
+                };
+            }
+            Operator::Lt | Operator::Le => {
+                let inclusive = constraint.op == Operator::Le;
+                upper = match upper {
+                    None => Some((constraint.version.clone(), inclusive)),
+                    Some((current, current_inclusive)) => {
+                        match constraint.version.compare(&current) {
+                            std::cmp::Ordering::Less => {
+                                Some((constraint.version.clone(), inclusive))
+                            }
+                            std::cmp::Ordering::Equal => {
+                                Some((current, current_inclusive && inclusive))
+                            }
+                            std::cmp::Ordering::Greater => Some((current, current_inclusive)),
+                        }
+                    }
+                };
+            }
+        }
+    }
+
+    match (lower, upper) {
+        (None, None) => true,
+        (Some(_), None) => true,
+        (None, Some(_)) => satisfies_all(
+            &Version {
+                components: vec![0],
+            },
+            constraints,
+        ),
+        (Some((lower_version, lower_inclusive)), Some((upper_version, upper_inclusive))) => {
+            match lower_version.compare(&upper_version) {
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Equal => lower_inclusive && upper_inclusive,
+                std::cmp::Ordering::Greater => false,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::version::{Operator, Version, VersionConstraint};
+    use super::version::Operator;
     use super::*;
-
-    #[test]
-    fn version_parses_dotted_numbers() {
-        let version = Version::parse("1.2.3").unwrap();
-        assert_eq!(version.components, vec![1, 2, 3]);
-    }
-
-    #[test]
-    fn version_parses_partial_version() {
-        let version = Version::parse("22.12").unwrap();
-        assert_eq!(version.components, vec![22, 12]);
-    }
-
-    #[test]
-    fn version_rejects_non_numeric_components() {
-        assert!(Version::parse("22.x").is_err());
-    }
-
-    #[test]
-    fn partial_version_equals_zero_padded_version() {
-        let partial = Version::parse("3.11").unwrap();
-        let padded = Version::parse("3.11.0").unwrap();
-        assert_eq!(partial, padded);
-    }
-
-    #[test]
-    fn version_compares_component_wise() {
-        let older = Version::parse("3.10.9").unwrap();
-        let newer = Version::parse("3.11").unwrap();
-        assert!(older < newer);
-        assert!(newer > older);
-    }
-
-    #[test]
-    fn operator_parses_all_supported_forms() {
-        assert_eq!(Operator::parse("=").unwrap(), Operator::Eq);
-        assert_eq!(Operator::parse("<").unwrap(), Operator::Lt);
-        assert_eq!(Operator::parse("<=").unwrap(), Operator::Le);
-        assert_eq!(Operator::parse(">").unwrap(), Operator::Gt);
-        assert_eq!(Operator::parse(">=").unwrap(), Operator::Ge);
-        assert!(Operator::parse("~=").is_err());
-    }
-
-    #[test]
-    fn constraint_parses_operator_and_version() {
-        let constraint = VersionConstraint::parse(">=22.12").unwrap();
-        assert_eq!(constraint.op, Operator::Ge);
-        assert_eq!(constraint.version, Version::parse("22.12").unwrap());
-    }
-
-    #[test]
-    fn constraint_without_operator_defaults_to_equality() {
-        let constraint = VersionConstraint::parse("2.60.0").unwrap();
-        assert_eq!(constraint.op, Operator::Eq);
-    }
-
-    #[test]
-    fn constraint_checks_satisfaction() {
-        let installed = Version::parse("22.15.0").unwrap();
-        assert!(
-            VersionConstraint::parse(">=22.12")
-                .unwrap()
-                .is_satisfied_by(&installed)
-        );
-        assert!(
-            !VersionConstraint::parse("<22")
-                .unwrap()
-                .is_satisfied_by(&installed)
-        );
-        assert!(
-            VersionConstraint::parse("=22.15.0")
-                .unwrap()
-                .is_satisfied_by(&installed)
-        );
-    }
 
     #[test]
     fn package_ref_splits_ecosystem_and_package() {
@@ -335,5 +331,74 @@ mod tests {
         let (merged, conflicts) = intersect_requirements(&requirements);
         assert!(conflicts.is_empty());
         assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn intersect_conflict_sources_keep_provenance_and_constraints() {
+        let mut first = Requirement::parse("node >=22").unwrap();
+        first.declared = true;
+        let second = Requirement::parse("node <20").unwrap();
+        let (_, conflicts) = intersect_requirements(&[first, second]);
+        assert_eq!(conflicts[0].requirements.len(), 2);
+        assert!(conflicts[0].requirements[0].contains("declared"));
+        assert!(conflicts[0].requirements[0].contains("node >=22"));
+        assert!(conflicts[0].requirements[1].contains("inferred"));
+        assert!(conflicts[0].requirements[1].contains("node <20"));
+    }
+
+    #[test]
+    fn satisfiable_interval_accepts_versions_between_bounds() {
+        let requirements = vec![
+            Requirement::parse("node >1.2").unwrap(),
+            Requirement::parse("node <1.3").unwrap(),
+        ];
+        let (merged, conflicts) = intersect_requirements(&requirements);
+        assert!(conflicts.is_empty());
+        assert_eq!(merged.len(), 1);
+    }
+
+    #[test]
+    fn equality_bounds_require_satisfaction_of_all_constraints() {
+        let compatible = vec![
+            Requirement::parse("node =22").unwrap(),
+            Requirement::parse("node >=22").unwrap(),
+            Requirement::parse("node <23").unwrap(),
+        ];
+        assert!(intersect_requirements(&compatible).1.is_empty());
+
+        let incompatible = vec![
+            Requirement::parse("node =22").unwrap(),
+            Requirement::parse("node >=23").unwrap(),
+        ];
+        let (merged, conflicts) = intersect_requirements(&incompatible);
+        assert!(merged.is_empty());
+        assert_eq!(conflicts.len(), 1);
+    }
+
+    #[test]
+    fn equal_interval_bounds_depend_on_inclusivity() {
+        let inclusive = vec![
+            Requirement::parse("node >=1.2").unwrap(),
+            Requirement::parse("node <=1.2").unwrap(),
+        ];
+        assert!(intersect_requirements(&inclusive).1.is_empty());
+
+        let strict = vec![
+            Requirement::parse("node >1.2").unwrap(),
+            Requirement::parse("node <=1.2").unwrap(),
+        ];
+        assert_eq!(intersect_requirements(&strict).1.len(), 1);
+    }
+
+    #[test]
+    fn upper_bounds_below_zero_are_unsatisfiable() {
+        let requirements = vec![Requirement::parse("node <0").unwrap()];
+        assert_eq!(intersect_requirements(&requirements).1.len(), 1);
+    }
+
+    #[test]
+    fn strict_lower_bound_without_upper_bound_is_satisfiable() {
+        let requirements = vec![Requirement::parse("node >0").unwrap()];
+        assert!(intersect_requirements(&requirements).1.is_empty());
     }
 }
