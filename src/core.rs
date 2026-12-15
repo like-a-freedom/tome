@@ -1,4 +1,5 @@
 pub mod commit;
+pub mod deps;
 pub(crate) mod dirs;
 pub mod git;
 pub mod install;
