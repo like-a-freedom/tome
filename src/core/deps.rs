@@ -5,12 +5,13 @@ pub mod probe;
 pub mod version;
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use version::{Version, VersionConstraint};
 
 /// One required executable with all of its version constraints.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Requirement {
     pub command: String,
     pub constraints: Vec<VersionConstraint>,
@@ -69,7 +70,7 @@ fn is_safe_command(command: &str) -> bool {
 }
 
 /// An explicit mapping from a command to a package in an ecosystem.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct PackageRef {
     pub ecosystem: String,
     pub package: String,
@@ -114,7 +115,7 @@ fn is_safe_package(package: &str) -> bool {
 }
 
 /// Two or more requirements for one command that no single version satisfies.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     pub command: String,
     pub requirements: Vec<String>,

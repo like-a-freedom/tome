@@ -1,4 +1,5 @@
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
 use super::discovery;
 use super::{Conflict, PackageRef, Requirement, intersect_requirements};
@@ -7,7 +8,7 @@ use crate::core::spec::parse_declarations;
 pub const ANALYZER_VERSION: u32 = 1;
 
 /// A command mapped to a package, with the evidence that established it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct InstallMapping {
     pub command: String,
     pub package: PackageRef,
@@ -15,7 +16,7 @@ pub struct InstallMapping {
     pub evidence: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SkillAnalysis {
     pub requirements: Vec<Requirement>,
     pub conflicts: Vec<Conflict>,

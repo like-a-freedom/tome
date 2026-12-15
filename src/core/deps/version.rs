@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fmt;
 
 /// A numeric version such as `1.2.3` or a partial version such as `22.12`.
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Version {
     pub components: Vec<u64>,
 }
@@ -71,7 +72,7 @@ impl fmt::Display for Version {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operator {
     Eq,
     Lt,
@@ -106,7 +107,7 @@ impl fmt::Display for Operator {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct VersionConstraint {
     pub op: Operator,
     pub version: Version,

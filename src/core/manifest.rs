@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+use crate::core::deps::analyzer::SkillAnalysis;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -13,6 +15,10 @@ pub(crate) const FILE_URL_COMMIT: &str = "file:";
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Manifest {
     skills: HashMap<String, SkillEntry>,
+    /// Persisted dependency analysis keyed by skill name. Local availability,
+    /// versions and readiness are deliberately kept out of persistent storage.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) analysis: HashMap<String, SkillAnalysis>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -121,6 +127,7 @@ impl Manifest {
     pub fn new() -> Self {
         Self {
             skills: HashMap::new(),
+            analysis: HashMap::new(),
         }
     }
 
@@ -161,8 +168,18 @@ impl Manifest {
         self.skills.insert(name.to_string(), entry);
     }
 
+    pub(crate) fn set_analysis(&mut self, name: &str, analysis: SkillAnalysis) {
+        self.analysis.insert(name.to_string(), analysis);
+    }
+
+    pub(crate) fn analysis(&self, name: &str) -> Option<&SkillAnalysis> {
+        self.analysis.get(name)
+    }
+
     pub fn remove_skill(&mut self, name: &str) -> Option<SkillEntry> {
-        self.skills.remove(name)
+        let removed = self.skills.remove(name);
+        self.analysis.remove(name);
+        removed
     }
 
     pub fn is_tracked(&self, name: &str) -> bool {
@@ -306,6 +323,63 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn test_legacy_manifest_without_analysis_loads() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join(".skills.json");
+        fs::write(&path, r#"{"skills":{}}"#).unwrap();
+        let manifest = Manifest::load(&path).unwrap();
+        assert!(manifest.analysis.is_empty());
+    }
+
+    #[test]
+    fn test_analysis_round_trips_through_save_and_load() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join(".skills.json");
+        let analysis = crate::core::deps::analyzer::analyze(
+            "---\nname: demo\ndescription: demo\nmetadata:\n  tome.requires: |\n    node >=22\n---\n",
+        )
+        .unwrap();
+        let expected_hash = analysis.content_hash.clone();
+        let mut manifest = Manifest::new();
+        manifest.set_analysis("demo", analysis);
+        manifest.save(&path).unwrap();
+
+        let loaded = Manifest::load(&path).unwrap();
+        let stored = loaded.analysis("demo").unwrap();
+        assert_eq!(stored.content_hash, expected_hash);
+        assert_eq!(stored.requirements[0].command, "node");
+    }
+
+    #[test]
+    fn test_analysis_absent_from_json_when_empty() {
+        let manifest = Manifest::new();
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert!(!json.contains("analysis"));
+    }
+
+    #[test]
+    fn test_removing_skill_drops_its_analysis() {
+        let analysis =
+            crate::core::deps::analyzer::analyze("---\nname: demo\ndescription: demo\n---\n")
+                .unwrap();
+        let mut manifest = Manifest::new();
+        manifest.add_skill(
+            "demo",
+            SkillEntry::new(
+                "owner/repo",
+                "demo",
+                &crate::testutil::make_fm("demo"),
+                "c",
+                "r",
+            ),
+        );
+        manifest.set_analysis("demo", analysis);
+        assert!(manifest.analysis("demo").is_some());
+        manifest.remove_skill("demo");
+        assert!(manifest.analysis("demo").is_none());
+    }
 
     #[test]
     fn test_load_empty_manifest() {
