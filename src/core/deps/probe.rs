@@ -189,10 +189,11 @@ impl Prober {
 fn find_in_path(command: &str, paths: &[PathBuf]) -> Option<PathBuf> {
     for directory in paths {
         let candidate = directory.join(command);
-        if let Ok(metadata) = std::fs::metadata(&candidate) {
-            if metadata.is_file() && metadata.permissions().mode() & EXECUTABLE_BITS != 0 {
-                return Some(candidate);
-            }
+        if let Ok(metadata) = std::fs::metadata(&candidate)
+            && metadata.is_file()
+            && metadata.permissions().mode() & EXECUTABLE_BITS != 0
+        {
+            return Some(candidate);
         }
     }
     None
