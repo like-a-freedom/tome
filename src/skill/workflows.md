@@ -23,6 +23,20 @@ Single skill: focus the row and press `x` with nothing marked.
 `tome export > install.sh`, then `sh install.sh` on the next machine.
 `--interactive` exports only the picked subset.
 
+## Repair missing dependencies
+
+1. `tome doctor` lists readiness for every tracked skill; add a skill name to
+   check one. `--json` is script-friendly.
+2. `tome doctor --fix` shows package, manager, source, evidence and command, then
+   asks for confirmation per install. If Bun fails, a separate prompt can retry
+   with npm.
+3. For unattended runs, `tome doctor --fix --yes --trust-source owner/repo`
+   installs only declared mappings from that source; inferred mappings always
+   need a human. Conflicting constraints are reported with every source and are
+   never installed.
+4. In `tome list`, focus a skill and press `i` to run the same consent flow
+   without leaving the inventory. `--no-deps` disables dependency checks.
+
 ## Stale and untracked skills
 
 - `list` warns about manifest entries missing on disk; `tome remove <name>`

@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Minimal CLI for managing AI agent skills in a centralized `.agents/skills/`
-directory. Strictly compliant with the [SKILL.md specification](https://agentskills.my/specification/).
+directory. Uses the [Agent Skills format](https://agentskills.io/specification).
 
 ## Why
 
@@ -17,9 +17,9 @@ If you want one job done well, this is it.
 ## What
 
 `tome` installs, lists, updates, removes, and exports AI agent skills stored as
-`SKILL.md` files. Skills come from GitHub repositories or `file://` URLs, get
-cloned sparsely, and live in one place that every agent on your machine can
-read.
+`SKILL.md` files, and checks the local commands and runtimes they depend on.
+Tome uses sparse checkout by default for Git repositories and can also download
+a single Markdown file. Configure agents to read the shared directory.
 
 ## Install
 
@@ -52,6 +52,18 @@ tome update
 tome update my-skill        # targeted update
 tome update --interactive  # choose exact skills; no new skills are installed
 
+# Check skill dependencies and optionally install missing tools
+tome doctor
+tome doctor my-skill
+tome doctor --fix
+tome doctor --fix --yes --trust-source owner/repo
+tome doctor --json
+
+# Skip dependency analysis and checks for one invocation
+tome add owner/repo --no-deps
+tome list --plain --no-deps
+tome update --no-deps
+
 # Select skills to remove, then review and confirm with y
 tome remove
 tome remove my-skill
@@ -69,18 +81,22 @@ tome skill tui             # deeper topics: commands, tui, workflows
 Skills are installed to `~/.agents/skills/` by default. Override with
 `SKILLS_DIR=/path/to/skills` or `tome --dir /path/to/skills <command>`.
 
+`tome doctor` exits `0` when no violations are detected, `2` when requirements
+are missing, incompatible or conflicting, and `1` on execution errors. Unmet
+requirements never fail `add` or `update`.
+
 ## Working with large lists
 
 The same searchable, paged list is used for installation, inventory, removal,
 interactive update/export, and long operation reports. Lists sort by source and
-skill name. The focused skill shows its source, version, status and description;
-press `d` for full, scrollable details.
+skill name. The focused skill shows its source, version, status, readiness and
+description; press `d` for full, scrollable details.
 
 | Key | Action |
 | --- | --- |
 | Arrows / `j` / `k` | Move through skills |
 | Page Up / Page Down / Home / End | Jump through the list or details |
-| `/` | Search names, descriptions, sources, versions and statuses; all words must match |
+| `/` | Search names, descriptions, sources, versions, statuses and readiness; all words must match |
 | Esc while searching | Leave search, keeping the filter |
 | Space / Enter while searching in a picker | Toggle the focused match / continue; Enter selects the focused match if nothing is selected |
 | Alt-Space while searching | Insert a space between search words |
@@ -89,6 +105,7 @@ press `d` for full, scrollable details.
 | `a` / `n` | Select / clear every matching skill, including matches outside the viewport |
 | Tab | Show only selected skills; hidden selections are retained and counted |
 | `x` / Delete in the inventory | Remove marked skills immediately; the focused skill if none are marked |
+| `i` in the inventory | Offer dependency installation for the focused skill when readiness is `missing` or `incompatible` |
 | Enter in a picker | Continue with the selected skills |
 | `d`, then Esc | Open full details, then return |
 | `q` / Esc / Ctrl-C | Close or cancel; Ctrl-C also works during search |
@@ -101,6 +118,13 @@ and reports `Removed N skill(s)` until the next keypress; the marked-only view
 closes because every mark was deleted. `tome remove` keeps its select-then-review flow. Removing part of a
 repository marks the source partial, so `tome update` will not reinstall the
 removed skills; a full `tome add owner/repo` restores new-skill adoption.
+
+The inventory displays dependency readiness (`ready`, `missing`, `incompatible`,
+`conflict`, `unknown` or `—`) in wide rows and details. Pressing `i` on a row
+that needs installation shows the package, manager, source, evidence and exact
+command, then asks for confirmation. `--no-deps` skips dependency analysis,
+checks and prompts for that invocation. Conflict repair and unverifiable
+`unknown` versions are not offered as installs.
 
 Removal starts with nothing selected. Its review lists the entire deletion set;
 searching the review does not narrow that set. Only `y` confirms deletion. Enter
@@ -136,15 +160,18 @@ from separate processes are not transactional.
 
 ## Documentation
 
+- [Feature specifications](docs/specs/README.md) — behavior, status and acceptance criteria
+- [Design decisions](docs/DESIGN.md) — sources, storage and failure handling
 - [`docs/PRD.md`](docs/PRD.md) — product requirements
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — system architecture
 - [`docs/adr/`](docs/adr/) — architecture decision records
-- [`CONTEXT.md`](CONTEXT.md) — domain glossary
+- [Domain glossary](GLOSSARY.md) — product terminology
+- [Implementation vocabulary](CONTEXT.md) — Rust types and services
 
 ## Contributing
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md). Quality gate is `cargo fmt --check &&
-cargo clippy --all-targets -- -D warnings && cargo test`.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Quality gate is `cargo gc fmt -- --check
+&& cargo gc clippy --all-targets -- -D warnings && cargo gc test`.
 
 ## License
 

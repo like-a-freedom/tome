@@ -2,6 +2,11 @@
 
 ## Overview
 
+This document describes the current implementation. The
+[specification index](specs/README.md) separates implemented behavior from
+approved extensions. See the [product requirements](PRD.md) for user-facing
+contracts and the [implementation vocabulary](../CONTEXT.md) for Rust types.
+
 `tome` is a small Rust 2024 CLI for managing AI-agent skills in a centralized
 `.agents/skills` directory. The application is intentionally file-based and
 uses the Git CLI rather than a native Git library.
@@ -37,6 +42,8 @@ tome/
 │   ├── commands.rs             # command module declarations
 │   ├── commands/
 │   │   ├── add.rs              # CLI adapter → SkillService
+│   │   ├── deps.rs             # shared add/update/list/TUI readiness adapters
+│   │   ├── doctor.rs           # `tome doctor` diagnostics and install consent
 │   │   ├── remove.rs           # CLI adapter → SkillService
 │   │   ├── update.rs           # CLI adapter → UpdateService + presentation
 │   │   ├── list.rs             # inventory browser/table + in-place removal
@@ -44,11 +51,19 @@ tome/
 │   │   └── skill.rs            # prints the embedded agent manual
 │   ├── services.rs             # application-service module declaration
 │   ├── services/
+│   │   ├── deps_service.rs     # dependency sessions, conflicts and installs
 │   │   ├── skill_service.rs    # install/remove orchestration
 │   │   └── update_service.rs   # update orchestration and reporter seam
 │   ├── core.rs                 # core module declarations
 │   ├── core/
 │   │   ├── commit.rs           # commit short-form and comparison helpers
+│   │   ├── deps.rs             # requirement/package types and conflict intersection
+│   │   ├── deps/
+│   │   │   ├── analyzer.rs     # declarations + deterministic inference, freshness
+│   │   │   ├── discovery.rs    # Markdown setup-section parsing
+│   │   │   ├── install.rs      # manager preference, install plans and consent
+│   │   │   ├── probe.rs        # PATH lookup, version probes and readiness
+│   │   │   └── version.rs      # numeric versions and constraint operators
 │   │   ├── dirs.rs             # shared scan constants and no-skill message
 │   │   ├── git.rs              # Git clone, sparse checkout, and metadata
 │   │   ├── git/
@@ -90,14 +105,25 @@ CLI arguments → application service → output formatting
 ```
 
 - `commands/add.rs` constructs `SkillService`, calls `install`, and renders
-  `InstallResult`.
+  `InstallResult`. Unless `--no-deps`, it checks and summarizes readiness for
+  installed skills.
 - `commands/remove.rs` resolves the removal target through `SkillService`,
   selects/reviews exact names when interactive, then calls
   `SkillService::remove_selected`. All names are validated before any deletion.
 - `commands/update.rs` constructs `UpdateService`, supplies the
-  `UpdateReporter`, and renders the returned result.
-- `commands/list.rs` builds inventory rows (tracked, stale, untracked), runs the
-  Manage browser, and reapplies the reloaded inventory with `ListResume`.
+  `UpdateReporter`, and renders the returned result. Unless `--no-deps`, it
+  reports added, changed and removed requirements with constraints and offers
+  installation separately (interactive consent or a `doctor --fix` hint).
+- `commands/list.rs` builds inventory rows (tracked, stale, untracked), annotates
+  readiness, runs the Manage browser, and reapplies the reloaded inventory with
+  `ListResume`. Pressing `i` in Manage offers installation for the focused
+  `missing` or `incompatible` skill.
+- `commands/doctor.rs` opens a dependency session, runs diagnostics and
+  announced interactive or trusted unattended installation, then prints text or
+  JSON and returns exit code `0`, `2`, or lets execution errors exit `1`.
+- `commands/deps.rs` shares best-effort readiness, annotation and interactive
+  install helpers across `add`, `update`, `list` and the TUI; diagnostic failures
+  warn and never fail a successful skill operation.
 - `commands/skill.rs` prints `skill::document(topic)`.
 
 `export` is a read-side command, and `skill` only prints embedded text.
@@ -125,6 +151,17 @@ manifest. It emits reporter-neutral `ProgressPhase` and `RepoOutcome` events
 through `UpdateReporter`. `progress.rs` is the terminal adapter for that seam.
 `run_selected` shares the same repository grouping with the all/target scopes,
 validates every exact key before work, and never syncs newly discovered skills.
+
+`DependencyService` owns dependency analysis and readiness: it holds
+`ServiceConfig`, refreshes stored `SkillAnalysis` values in `.skills.json`, and
+`open()` returns a `DependencySession` carrying the refreshed manifest plus one
+`Prober` cache shared across diagnostics and installation operations. Analysis
+keeps raw requirements with declared/inferred provenance and hints; reports
+combine every tracked skill's requirements so single-skill and cross-skill
+conflicts list each source with constraints and block repair for that command.
+The service builds `InstallCandidate` plans with retry plans, enforces consent,
+and invalidates probed commands after an installation attempt. It keeps no
+persistent readiness cache.
 
 ### Core modules
 
@@ -207,13 +244,38 @@ or locking between writers.
 ### List and export
 
 `list` loads or rebuilds the manifest, reports stale entries without deleting
-them, scans for manually placed skills, and renders the inventory in manage mode
-in usable interactive terminals: Space/a/n/Tab mark rows and `x` removes the marked
-set (or the focused row) immediately via `SkillService::remove_selected`, then
-reloads the inventory while preserving the filter and cursor (`ListResume`). `--plain`, `--json` and redirected output bypass the TUI.
+them, scans for manually placed skills, annotates readiness unless `--no-deps`,
+and renders the inventory in manage mode in usable interactive terminals:
+Space/a/n/Tab mark rows, `x` removes the marked set (or the focused row)
+immediately via `SkillService::remove_selected`, and `i` requests dependency
+installation for missing/incompatible readiness. After a change it reloads the
+inventory while preserving the filter and cursor (`ListResume`). `--plain`,
+`--json` and redirected output bypass the TUI.
 `export` loads the manifest, sorts entries by skill name, and prints equivalent
 `tome add` commands. `--interactive` filters these by exact selected manifest keys
 and keeps all picker output on stderr, including when stdout is redirected.
+
+### Skill dependencies
+
+```text
+tome add / update / list / doctor / TUI
+  → DependencyService::open loads the manifest and refreshes SKILL.md analysis
+  → declarations, setup sections/prose and setup blocks become requirements/mappings;
+    incidental mentions, compatibility and allowed-tools become hints only
+  → persist SkillAnalysis in .skills.json (schema-compatible optional map, analyzer version 2)
+  → one Prober cache resolves each distinct command from PATH; built-in version probes for known tools
+  → combine requirements per command; conflicts list every skill/provenance/constraint and block repair
+  → report readiness (ready, missing, incompatible, conflict, unknown, —) with provenance
+  → optional consent-checked install through bun/npm, uv/pipx, cargo or brew;
+    failed managers need separate interactive retry consent, never unattended retry
+  → recheck affected commands and refresh readiness
+```
+
+`tome doctor` maps missing, incompatible or conflicting requirements to exit
+code `2`; unknown or absent requirements alone return `0`, and execution errors
+exit `1` through the CLI error path. Unmet requirements and dependency-check
+failures never fail `add` or `update`; `--no-deps` on `add`, `update` and
+`list` skips analysis, checks and prompts.
 
 ### Embedded agent manual
 
@@ -229,14 +291,18 @@ covered by tests for metadata, pointers, and unknown topics.
 item indices, metadata search, selected-only filtering, paging and scrollable
 details. Manage mode adds marking plus an immediate-removal outcome;
 `ListItem::removable` encodes ownership so untracked directories stay read-only.
+`ListItem::readiness` (`Option<Readiness>`) renders dependency readiness in wide
+rows, details and search; in Manage mode the `i` key requests
+`ListOutcome::InstallDependencies` only for `missing` or `incompatible`
+readiness, while `conflict`, `unknown` and unannotated rows show notices.
 `run_list_resuming` restores the filter query, cursor row and a footer notice
 between sessions (`ListResume`); the marked-only view is not restored because a
 removal deletes every mark.
 The renderer respects current terminal cell dimensions and sanitizes control
 characters in metadata. A session guard owns raw mode, cursor visibility and the
 alternate screen on stderr; resize events recalculate the viewport. Tiny windows
-show a resize hint and accept only cancellation. Search Enter leaves search without
-accepting the operation. Review filtering never changes the deletion set.
+show a resize hint and accept only cancellation. Enter while searching follows the active mode as described in
+[terminal lists](specs/terminal-lists.md). Review filtering never changes the deletion set.
 
 Command adapters build `ListItem` metadata from the manifest and scan results.
 The service APIs stay independent of terminal events. `output.rs` maps operation
@@ -245,11 +311,10 @@ summary, small reports stay inline, and noninteractive reports retain full outpu
 Default update progress stays compact; verbose update includes every result.
 The legacy `SelectItem`/`multi_select` adapter remains supported.
 
-## Deferred Architecture Decisions
+## Architecture decision status
 
-The following ADRs are intentionally not realized. They were considered during
-the application-service-layer refactor (ADR-0001) and remain roadmap decisions
-because the codebase still has only one concrete adapter for each concern:
+The service layer uses concrete Git and manifest implementations. The records
+below distinguish deferred abstractions from decisions already in use.
 
 - **ADR-0003 — `ManifestStore`:** the original `ManifestStore` repository
   pattern (in-memory `MemoryManifestStore` test double) was deferred and then
@@ -276,25 +341,23 @@ because the codebase still has only one concrete adapter for each concern:
 - **ADR-0011 — monotonic overall progress scale** is *accepted*: `0-35` clone,
   `35-60` checkout, `60-100` skills checked, with `sync_found` extending the
   total.
-
-Adding the deferred interfaces now would increase indirection without a
-concrete second adapter. They remain roadmap decisions, not unwired public
-APIs.
+- [ADR-0012](adr/ADR-0012-skill-dependencies.md) is accepted and implemented:
+  dependency analysis, readiness checks, `tome doctor` and consent-checked
+  package-manager installation.
 
 ## Testing
 
 Unit tests live next to the module they exercise. The service layer has direct
-unit coverage for file installation, source-based removal, and invalid source
-handling. Public CLI integration tests cover add, list, export, remove, and
-update flows, including Git/file update regressions and sparse checkout.
+unit coverage for file installation, source-based removal, invalid source
+handling and dependency readiness. Public CLI integration tests cover add, list,
+export, remove, update and doctor flows, including Git/file update regressions,
+sparse checkout and dependency diagnostics.
 
 The current quality gate is:
 
 ```bash
-cargo fmt -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo gc fmt -- --check
+cargo gc clippy --all-targets -- -D warnings
+cargo gc test
 git diff --check
 ```
-
-The latest run passed 292 unit tests, 26 integration tests, and all doctests.

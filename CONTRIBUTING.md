@@ -16,13 +16,14 @@ changes are easiest to review and merge.
 Before pushing, run:
 
 ```bash
-cargo fmt -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo gc fmt -- --check
+cargo gc clippy --all-targets -- -D warnings
+cargo gc test
 ```
 
 All three commands must exit with zero warnings/errors/failures. The CI workflow
-runs the same checks on every push and PR.
+runs the same checks on every push and PR. Use the `cargo gc` wrapper for local
+Cargo commands (see [`AGENTS.md`](AGENTS.md)).
 
 ## Code Style
 
