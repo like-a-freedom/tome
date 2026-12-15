@@ -1,3 +1,4 @@
+pub mod analyzer;
 pub mod discovery;
 pub mod install;
 pub mod probe;
