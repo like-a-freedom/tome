@@ -168,11 +168,11 @@ impl Manifest {
         self.skills.insert(name.to_string(), entry);
     }
 
-    pub(crate) fn set_analysis(&mut self, name: &str, analysis: SkillAnalysis) {
+    pub fn set_analysis(&mut self, name: &str, analysis: SkillAnalysis) {
         self.analysis.insert(name.to_string(), analysis);
     }
 
-    pub(crate) fn analysis(&self, name: &str) -> Option<&SkillAnalysis> {
+    pub fn analysis(&self, name: &str) -> Option<&SkillAnalysis> {
         self.analysis.get(name)
     }
 
