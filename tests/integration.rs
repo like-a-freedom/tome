@@ -1571,3 +1571,67 @@ fn doctor_named_skill_limits_output() {
     assert!(text.contains("demo"));
     assert!(!text.contains("other"));
 }
+
+#[test]
+fn list_plain_shows_dependency_readiness() {
+    let temp = TempDir::new().unwrap();
+    let skills_dir = doctor_fixture(
+        &temp,
+        "demo",
+        "---\nname: demo\ndescription: d\nmetadata:\n  tome.requires: |\n    absent-tool >=2\n---\n",
+    );
+    let output = Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .args(["list", "--plain"])
+        .assert()
+        .success()
+        .get_output()
+        .stderr
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("Dependencies:"), "stderr: {text}");
+    assert!(text.contains("missing"), "stderr: {text}");
+}
+
+#[test]
+fn list_no_deps_skips_dependency_summary() {
+    let temp = TempDir::new().unwrap();
+    let skills_dir = doctor_fixture(
+        &temp,
+        "demo",
+        "---\nname: demo\ndescription: d\nmetadata:\n  tome.requires: |\n    absent-tool >=2\n---\n",
+    );
+    let output = Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .args(["list", "--plain", "--no-deps"])
+        .assert()
+        .success()
+        .get_output()
+        .stderr
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(!text.contains("Dependencies:"), "stderr: {text}");
+}
+
+#[test]
+fn list_json_schema_is_unchanged() {
+    let temp = TempDir::new().unwrap();
+    let skills_dir = doctor_fixture(&temp, "demo", "---\nname: demo\ndescription: d\n---\n");
+    let output = Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .args(["list", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let parsed: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let skill = parsed[0].as_object().unwrap();
+    assert_eq!(skill.len(), 5, "unexpected keys: {skill:?}");
+    for key in ["name", "version", "source", "tracked", "description"] {
+        assert!(skill.contains_key(key), "missing key: {key}");
+    }
+}

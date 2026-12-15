@@ -447,6 +447,39 @@ pub(crate) fn doctor_json(
     Ok(serde_json::to_string_pretty(&JsonDoctor { skills })?)
 }
 
+/// Requirement changes detected after a skill update.
+pub(crate) fn print_requirement_changes(
+    name: &str,
+    changes: &[crate::services::deps_service::RequirementChange],
+) {
+    use crate::services::deps_service::ChangeKind;
+    for change in changes {
+        let marker = match change.kind {
+            ChangeKind::Added => "+",
+            ChangeKind::Removed => "-",
+            ChangeKind::Changed => "↑",
+        };
+        println!("  {marker} {}: {}", name, change.command);
+    }
+}
+
+/// Short readiness summary for human list/add/update output.
+pub(crate) fn print_dependency_summary(report: &crate::services::deps_service::DoctorReport) {
+    if report.skills.is_empty() {
+        return;
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    for skill in &report.skills {
+        *counts.entry(skill.readiness.as_str()).or_insert(0_usize) += 1;
+    }
+    let summary = counts
+        .iter()
+        .map(|(status, count)| format!("{count} {status}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    eprintln!("Dependencies: {summary}");
+}
+
 /// Outcome lines for an installation attempt.
 pub(crate) fn print_fix_outcomes(outcomes: &[crate::services::deps_service::FixOutcome]) {
     for outcome in outcomes {

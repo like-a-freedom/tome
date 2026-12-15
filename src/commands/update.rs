@@ -9,7 +9,15 @@ pub fn execute(
     skills_dir: &Path,
     manifest_path: &Path,
 ) -> Result<()> {
-    execute_options(name, false, verbose, sparse, skills_dir, manifest_path)
+    execute_options(
+        name,
+        false,
+        verbose,
+        sparse,
+        false,
+        skills_dir,
+        manifest_path,
+    )
 }
 
 pub fn execute_options(
@@ -17,9 +25,11 @@ pub fn execute_options(
     interactive: bool,
     verbose: bool,
     sparse: bool,
+    no_deps: bool,
     skills_dir: &Path,
     manifest_path: &Path,
 ) -> Result<()> {
+    let before = crate::core::manifest::Manifest::load(manifest_path).ok();
     let selected = if interactive {
         crate::tui::require_interactive()?;
         let manifest = crate::core::manifest::Manifest::load(manifest_path)?;
@@ -115,9 +125,44 @@ pub fn execute_options(
         start.elapsed().as_secs_f64(),
     );
 
+    if !no_deps && !result.updated.is_empty() {
+        report_dependency_changes(&before, skills_dir, manifest_path, &result.updated)?;
+    }
+
     if !result.failures.is_empty() {
         anyhow::bail!("Failed to update {} skill(s)", result.failures.len());
     }
+    Ok(())
+}
+
+fn report_dependency_changes(
+    before: &Option<crate::core::manifest::Manifest>,
+    skills_dir: &Path,
+    manifest_path: &Path,
+    updated: &[crate::services::update_service::UpdateInfo],
+) -> Result<()> {
+    let service = crate::services::DependencyService::with_manifest_path(
+        skills_dir.to_path_buf(),
+        manifest_path.to_path_buf(),
+    );
+    let mut manifest = service.load_manifest()?;
+    service.refresh(&mut manifest)?;
+    let names = updated
+        .iter()
+        .map(|info| info.name.clone())
+        .collect::<Vec<_>>();
+    for name in &names {
+        if let Some(analysis) = manifest.analysis(name) {
+            let changes = crate::services::deps_service::requirement_diff(
+                before.as_ref().and_then(|old| old.analysis(name)),
+                analysis,
+            );
+            crate::output::print_requirement_changes(name, &changes);
+        }
+    }
+    manifest.save(manifest_path)?;
+    println!("Run `tome doctor --fix` to install missing dependencies.");
+    super::deps::check_and_summarize(skills_dir, manifest_path, &names)?;
     Ok(())
 }
 

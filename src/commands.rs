@@ -1,4 +1,5 @@
 pub mod add;
+pub mod deps;
 pub mod doctor;
 pub mod export;
 pub mod list;

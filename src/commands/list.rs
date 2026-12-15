@@ -9,12 +9,13 @@ use crate::core::parse_source;
 use crate::style::{self, BOLD, CYAN, DIM};
 
 pub fn execute(json: bool, skills_dir: &Path, manifest_path: &Path) -> Result<()> {
-    execute_options(json, false, skills_dir, manifest_path)
+    execute_options(json, false, false, skills_dir, manifest_path)
 }
 
 pub fn execute_options(
     json: bool,
     plain: bool,
+    no_deps: bool,
     skills_dir: &Path,
     manifest_path: &Path,
 ) -> Result<()> {
@@ -72,6 +73,9 @@ pub fn execute_options(
         )?;
     } else {
         output_table(&manifest, &untracked);
+        if !no_deps && !manifest.is_empty() {
+            super::deps::print_readiness_summary(skills_dir, manifest_path)?;
+        }
     }
 
     Ok(())

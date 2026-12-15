@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 
 use anyhow::{Context, Result, bail};
 
-use crate::core::deps::analyzer::{analyze, is_fresh};
+use crate::core::deps::analyzer::{SkillAnalysis, analyze, is_fresh};
 use crate::core::deps::install::{
     Consent, InstallPlan, InstallRequest, Manager, build_plan, may_install,
 };
@@ -37,6 +37,65 @@ pub struct SkillReport {
 #[derive(Debug, Clone)]
 pub struct DoctorReport {
     pub skills: Vec<SkillReport>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Removed,
+    Changed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequirementChange {
+    pub command: String,
+    pub kind: ChangeKind,
+}
+
+/// Compare stored requirement sets before and after a skill update.
+pub fn requirement_diff(
+    old: Option<&SkillAnalysis>,
+    new: &SkillAnalysis,
+) -> Vec<RequirementChange> {
+    fn constraints(analysis: &SkillAnalysis) -> BTreeMap<String, Vec<String>> {
+        analysis
+            .requirements
+            .iter()
+            .map(|requirement| {
+                (
+                    requirement.command.clone(),
+                    requirement
+                        .constraints
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect()
+    }
+
+    let before = old.map(constraints).unwrap_or_default();
+    let after = constraints(new);
+    let mut changes = Vec::new();
+    for command in before
+        .keys()
+        .chain(after.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let kind = match (before.get(command), after.get(command)) {
+            (None, Some(_)) => Some(ChangeKind::Added),
+            (Some(_), None) => Some(ChangeKind::Removed),
+            (Some(left), Some(right)) if left != right => Some(ChangeKind::Changed),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            changes.push(RequirementChange {
+                command: command.clone(),
+                kind,
+            });
+        }
+    }
+    changes
 }
 
 #[derive(Debug, Clone)]
@@ -593,6 +652,35 @@ mod tests {
             .unwrap();
         assert!(!outcomes[0].installed);
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn requirement_diff_reports_added_changed_and_removed() {
+        let old = crate::core::deps::analyzer::analyze(
+            "---\nname: d\ndescription: d\nmetadata:\n  tome.requires: |\n    node >=20\n    git\n---\n",
+        )
+        .unwrap();
+        let new = crate::core::deps::analyzer::analyze(
+            "---\nname: d\ndescription: d\nmetadata:\n  tome.requires: |\n    node >=22\n    ffmpeg\n---\n",
+        )
+        .unwrap();
+        assert_eq!(
+            requirement_diff(Some(&old), &new),
+            vec![
+                RequirementChange {
+                    command: "ffmpeg".to_string(),
+                    kind: ChangeKind::Added,
+                },
+                RequirementChange {
+                    command: "git".to_string(),
+                    kind: ChangeKind::Removed,
+                },
+                RequirementChange {
+                    command: "node".to_string(),
+                    kind: ChangeKind::Changed,
+                },
+            ]
+        );
     }
 
     #[test]

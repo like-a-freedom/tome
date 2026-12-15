@@ -34,6 +34,10 @@ pub enum Commands {
         /// Download the full repo (disable sparse clone)
         #[arg(long)]
         no_sparse: bool,
+
+        /// Skip dependency analysis and checks
+        #[arg(long)]
+        no_deps: bool,
     },
 
     /// Remove an installed skill
@@ -62,6 +66,10 @@ pub enum Commands {
         /// Download the full repo (disable sparse clone)
         #[arg(long)]
         no_sparse: bool,
+
+        /// Skip dependency analysis and checks
+        #[arg(long)]
+        no_deps: bool,
     },
 
     /// List installed skills
@@ -73,6 +81,10 @@ pub enum Commands {
         /// Print a table instead of the interactive browser
         #[arg(long, conflicts_with = "json")]
         plain: bool,
+
+        /// Skip dependency analysis and checks
+        #[arg(long)]
+        no_deps: bool,
     },
 
     /// Diagnose skill dependencies and offer to install them

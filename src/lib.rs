@@ -29,11 +29,13 @@ pub fn run(cli: Cli) -> Result<i32> {
             path,
             force,
             no_sparse,
+            no_deps,
         } => commands::add::execute(
             &source,
             path,
             force,
             !no_sparse,
+            no_deps,
             &skills_dir,
             &manifest_path,
         )
@@ -47,18 +49,23 @@ pub fn run(cli: Cli) -> Result<i32> {
             interactive,
             verbose,
             no_sparse,
+            no_deps,
         } => commands::update::execute_options(
             name.as_deref(),
             interactive,
             verbose,
             !no_sparse,
+            no_deps,
             &skills_dir,
             &manifest_path,
         )
         .map(|()| 0),
-        config::Commands::List { json, plain } => {
-            commands::list::execute_options(json, plain, &skills_dir, &manifest_path).map(|()| 0)
-        }
+        config::Commands::List {
+            json,
+            plain,
+            no_deps,
+        } => commands::list::execute_options(json, plain, no_deps, &skills_dir, &manifest_path)
+            .map(|()| 0),
         config::Commands::Export { interactive } => {
             commands::export::execute_options(interactive, &skills_dir, &manifest_path).map(|()| 0)
         }
