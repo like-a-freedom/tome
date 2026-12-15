@@ -1,151 +1,95 @@
-# Tome Design Decisions
+# Tome design decisions
 
-## Core Philosophy
+[Product requirements](PRD.md) define user-visible behavior. This document
+explains the design constraints behind it. The [architecture](ARCHITECTURE.md)
+maps those constraints to the implementation.
 
-**Absolute minimalism.** One directory, one format, one source (GitHub). Fully compliant with [agentskills.my specification v1.0.0](https://agentskills.my/specification/).
+## Storage and agent integration
 
-## Key Decisions
+One directory holds the installed skills and their manifest. This avoids
+duplicate copies drifting between agents. Each agent must be configured to
+read the chosen directory. Tome provides no agent-specific symlink farms,
+format converters, hosted registry or telemetry.
 
-### 1. Single Directory: `.agents/skills/`
+Tome preserves the [Agent Skills](https://agentskills.io/specification)
+directory layout. It validates the fields it consumes and a safe installation
+name. Optional metadata outside that model passes through with the file.
+The [YAML parser decision](adr/ADR-0002-single-yaml-parser.md) documents the
+preprocessing step. Runtime activation and resource loading belong to agents.
 
-**Decision:** All skills live in `.agents/skills/`, no symlinks to other directories.
+## Sources and discovery
 
-**Why:**
-- Single source of truth
-- No sync issues
-- Agents can read from this directory directly
-- Simpler than Simba's symlink approach
+GitHub shorthand expands to an HTTPS Git remote. Explicit repository URLs
+go through the Git CLI, including local repositories. This reuses the user's
+Git configuration and avoids linking a second Git implementation. Direct
+Markdown file URLs use curl and have no Git history.
 
-**Trade-off:** Users must configure their agents to read from `.agents/skills/`
+Include a root `SKILL.md` when present. Use the first populated bundle among
+`skills/`, `Skills/`, `.claude/skills/` and `.agents/skills/`. Fall back to top-level
+skill directories only when no bundle is populated.
+Support `Skills/<agent>/<skill>/SKILL.md` with deduplication across agents.
+The [repository resolver](adr/ADR-0007-repo-geometry-resolver.md)
+keeps discovery consistent across installation and updates. Sparse checkout
+reduces transfer. A full checkout can recover tracked paths outside the
+sparse selection.
 
-### 2. SKILL.md Format Only (per spec)
+## Manifest
 
-**Decision:** Only support [SKILL.md format](https://agentskills.my/specification/#skill-md), no translation.
+A disk-backed JSON map keeps ownership inspectable without a database. The
+key is the installed skill name. The following example illustrates one
+partially tracked Git source.
 
-**Why:**
-- SKILL.md is the [emerging standard](https://agentskills.my/specification/)
-- Translation adds massive complexity (46+ formats)
-- Keeps tool minimal
+```json
+{
+  "skills": {
+    "debugging": {
+      "source": "example/tools",
+      "path": "skills/debugging",
+      "updated": "2026-12-15T08:00:00Z",
+      "version": "1.0.0",
+      "description": "Investigate failures",
+      "commit": "a1b2c3d",
+      "branch": "main",
+      "remote": "https://github.com/example/tools.git",
+      "partial": true
+    }
+  }
+}
+```
 
-**Trade-off:** Users with non-SKILL.md agents need separate tools
+The optional `partial` flag defaults to false. It prevents automatic expansion
+of a source after a subset install or partial removal. Direct file entries use
+a `file:` commit marker. Local Git repositories retain their Git revision.
+A rebuilt entry can have an unknown source, so ownership alone does not prove
+that a skill can be fetched again.
 
-### 3. GitHub as Sole Source (+ file://)
+The [read-side scan](adr/ADR-0009-read-side-skill-scan.md) supplies a consistent
+view of valid skill directories. Missing and malformed manifests have different
+recovery rules in the [product requirements](PRD.md#skill-and-inventory-contracts).
 
-**Decision:** v1 supports GitHub repos and `file:///path/to/local/repo` URLs.
+## Failure isolation
 
-**Why:**
-- Most skills are on GitHub
-- Git clone is simple and reliable
-- No API keys needed for public repos
-- `file://` enables local development and testing without push
+Stage filesystem changes and replace the manifest atomically to protect the
+previous installation on handled errors. Skip existing paths unless replacement
+is explicitly requested. Replacing a symlink changes the link itself and leaves
+its target intact. Clean up temporary downloads and clones. The
+[transaction description](ARCHITECTURE.md#remove) defines rollback limits.
 
-**Trade-off:** No GitLab, Bitbucket, or other hosting (v2+)
+## Skill dependencies
 
-### 4. File-Based State (`.skills.json`)
+[Skill dependencies](specs/skill-dependencies.md) extend the manifest with an
+optional top-level `analysis` map keyed by skill name. Each skill analysis keeps
+effective requirements with `declared`/`inferred` provenance, conflicting
+constraints, install mappings, supporting hints, a content hash and the analyzer
+version. Local availability, versions and readiness remain transient and are
+recomputed per invocation. Deterministic setup discovery recognizes explicit
+declarations, setup sections/blocks and setup prose; incidental mentions,
+`allowed-tools` and `compatibility` are hints only. Declarations override
+inferred requirements for the same command.
 
-**Decision:** Store install state in `.agents/skills/.skills.json`
-
-**Why:**
-- No database or server needed
-- Easy to inspect/edit manually
-- Git-trackable
-
-**Trade-off:** No atomic operations (concurrent installs could conflict)
-
-### 5. No Agent Sync
-
-**Decision:** Don't symlink to `.claude/`, `.opencode/`, etc.
-
-**Why:**
-- Agents should read from `.agents/skills/` directly
-- Configuring agents is simpler than maintaining symlinks
-- Avoids Simba's complexity
-
-**Trade-off:** Users must update agent configs manually
-
-### 6. Zero Telemetry
-
-**Decision:** No data collection whatsoever.
-
-**Why:**
-- Privacy-first approach
-- No server infrastructure needed
-- Unlike skills.sh which collects telemetry
-
-**Trade-off:** No leaderboard or ranking integration
-
-### 7. Git CLI over git2
-
-**Decision:** Use `std::process::Command` to call git CLI instead of `git2` crate.
-
-**Why:**
-- No native libgit2 dependency (smaller binary, no build-time linking)
-- Git is already installed on developer machines
-- Simpler implementation
-- No version compatibility issues
-
-**Trade-off:** Requires git to be installed (but it's universal among target users)
-
-## Comparison with References
-
-| Aspect | Simba | SkillKit | skills.sh | This Tool |
-|--------|-------|----------|-----------|-----------|
-| Storage | Central + symlinks | Per-agent | Per-agent | Single `.agents/` |
-| Formats | SKILL.md | 46+ formats | SKILL.md | SKILL.md only |
-| Registry | JSON + config | Server + DB | Leaderboard | `.skills.json` |
-| Telemetry | Unknown | Unknown | Yes | **No** |
-| Complexity | High | Very High | Low | **Low** |
-| Spec compliance | Partial | Partial | Full | **Full** |
-| Native deps | Bun | Node.js | Node.js | **None** (git only) |
-
-## Spec Compliance
-
-Per [agentskills.my specification](https://agentskills.my/specification/):
-
-The spec defines how **agents** load skills at runtime. The CLI's role is to install spec-compliant files so agents can follow the progressive loading model:
-
-1. **Discovery:** Agent loads YAML frontmatter (~100 tokens/skill) → CLI ensures SKILL.md has valid frontmatter
-2. **Activation:** Agent loads full SKILL.md on demand → CLI ensures file is accessible
-3. **Resources:** Agent loads scripts/references/assets lazily → CLI copies entire skill directory
-
-### What the CLI validates:
-- ✅ SKILL.md exists
-- ✅ YAML frontmatter has required fields (`name`, `description`)
-- ✅ Optional fields are valid types
-- ✅ Directory structure is spec-compliant
-
-### What the CLI does NOT do:
-- ❌ Load skills at startup (agents do this)
-- ❌ Parse full SKILL.md content (agents do this)
-- ❌ Execute scripts or load assets (agents do this)
-
-## Failure Modes
-
-| Failure | Behavior |
-|---------|----------|
-| Clone fails | Clean up temp dir, return error |
-| SKILL.md missing | Error with clear message |
-| Invalid YAML frontmatter | Error with validation details |
-| Manifest corrupted | Rebuild from installed directories |
-| Skill already installed | Require `--force` flag |
-| Git not installed | Error with install instructions |
-
-## Future Considerations (v2+)
-
-- `tome init` — Scaffold `.agents/` structure
-- `tome search` — Marketplace discovery
-- `tome sync` — Update agent directories
-- `tome validate` — Lint SKILL.md files against spec
-- `tome pack` — Create distributable skill bundles
-- `tome publish` — Submit to agentskills.my directory
-
-## Implemented Features
-
-- `tome list` inventory mode — Mark with Space/a/n, remove the marked set with `x` immediately; untracked rows are read-only; the reload keeps the filter and cursor
-- `tome skill` — Embedded agent manual (core SKILL.md plus `commands`/`tui`/`workflows` references) compiled into the binary
-- `tome export` — Outputs `tome add` commands for all tracked skills
-- `file:///` URL support — Install skills from local repos
-- `Skills/` directory support — Detects `Skills/<agent>/<skill-name>/SKILL.md` with deduplication across agents
-- `.agents/skills/` bundle support — Sparse checkout fetches a nested `.agents/skills/` when present
-- Top-level skill directories — Detects `skill-name/SKILL.md` at repo root
-- New-skill sync on update — `tome update` installs skills that newly appear in tracked repos, pinned to the source commit; disabled for any repo group containing a `partial` manifest entry (a subset install or a partial removal). The flag is per entry, so one partial entry disables adoption for its whole source group; `tome add` clears it once the selection tracks every skill in the repository
+Installation is delegated to available package managers only after explicit
+consent, with Bun before npm and uv before pipx; a failed manager requires a
+separate interactive retry consent and unattended runs never retry. Conflicting
+requirements list every affected source with constraints and block repair for
+that command. Tome validates package identifiers and invokes managers with
+direct arguments, never shell text extracted from a skill.

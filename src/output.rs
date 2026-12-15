@@ -1,5 +1,8 @@
 use crate::style::{self, CYAN, DIM, GREEN, YELLOW};
 
+const DOCTOR_SKILL_WIDTH: usize = 20;
+const DOCTOR_STATUS_WIDTH: usize = 14;
+
 fn check_mark() -> &'static str {
     "\u{2713}"
 }
@@ -346,6 +349,238 @@ pub(crate) fn update_report(
     rows
 }
 
+#[derive(serde::Serialize)]
+struct JsonDoctor {
+    skills: Vec<JsonSkill>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonSkill {
+    name: String,
+    readiness: String,
+    requirements: Vec<JsonRequirement>,
+    conflicts: Vec<JsonConflict>,
+    hints: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonRequirement {
+    command: String,
+    version: Option<String>,
+    readiness: String,
+    constraints: Vec<String>,
+    provenance: String,
+}
+
+#[derive(serde::Serialize)]
+struct JsonConflict {
+    command: String,
+    sources: Vec<String>,
+}
+
+/// Human-readable dependency diagnostics.
+pub(crate) fn print_doctor(report: &crate::services::deps_service::DoctorReport) {
+    let skill_width = DOCTOR_SKILL_WIDTH;
+    let status_width = DOCTOR_STATUS_WIDTH;
+    println!(
+        "{:<skill_width$} {:<status_width$} REQUIREMENTS",
+        "SKILL", "STATUS"
+    );
+    for skill in &report.skills {
+        let requirements = if skill.checks.is_empty() {
+            "—".to_string()
+        } else {
+            skill
+                .checks
+                .iter()
+                .map(|check| {
+                    let mark = match check.readiness {
+                        crate::core::deps::probe::Readiness::Ready => "✓",
+                        crate::core::deps::probe::Readiness::Unknown => "?",
+                        _ => "✗",
+                    };
+                    let constraints = check.constraints.join(" ");
+                    let provenance = if check.declared {
+                        String::new()
+                    } else {
+                        " (inferred)".to_string()
+                    };
+                    format!(
+                        "{mark} {}{}{}",
+                        check.command,
+                        if constraints.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {constraints}")
+                        },
+                        provenance
+                    )
+                    .trim()
+                    .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+        println!(
+            "{:<skill_width$} {:<status_width$} {}",
+            skill.name,
+            skill.readiness.as_str(),
+            requirements
+        );
+        for conflict in &skill.conflicts {
+            println!(
+                "  conflict {}: {}",
+                conflict.command,
+                conflict.requirements.join(" | ")
+            );
+        }
+        if !skill.hints.is_empty() {
+            println!("  hints: {}", skill.hints.join(" | "));
+        }
+    }
+}
+
+/// Machine-readable dependency diagnostics.
+pub(crate) fn doctor_json(
+    report: &crate::services::deps_service::DoctorReport,
+) -> anyhow::Result<String> {
+    let skills = report
+        .skills
+        .iter()
+        .map(|skill| JsonSkill {
+            name: skill.name.clone(),
+            readiness: skill.readiness.as_str().to_string(),
+            requirements: skill
+                .checks
+                .iter()
+                .map(|check| JsonRequirement {
+                    command: check.command.clone(),
+                    version: check.installed_version.clone(),
+                    readiness: check.readiness.as_str().to_string(),
+                    constraints: check.constraints.clone(),
+                    provenance: if check.declared {
+                        "declared".to_string()
+                    } else {
+                        "inferred".to_string()
+                    },
+                })
+                .collect(),
+            conflicts: skill
+                .conflicts
+                .iter()
+                .map(|conflict| JsonConflict {
+                    command: conflict.command.clone(),
+                    sources: conflict.requirements.clone(),
+                })
+                .collect(),
+            hints: skill.hints.clone(),
+        })
+        .collect();
+    Ok(serde_json::to_string_pretty(&JsonDoctor { skills })?)
+}
+
+/// Requirement changes detected after a skill update.
+pub(crate) fn print_requirement_changes(
+    name: &str,
+    changes: &[crate::services::deps_service::RequirementChange],
+) {
+    use crate::services::deps_service::ChangeKind;
+    for change in changes {
+        let marker = match change.kind {
+            ChangeKind::Added => "+",
+            ChangeKind::Removed => "-",
+            ChangeKind::Changed => "↑",
+        };
+        let constraints = match change.kind {
+            ChangeKind::Added => change.after.join(" "),
+            ChangeKind::Removed => change.before.join(" "),
+            ChangeKind::Changed => {
+                format!("{} → {}", change.before.join(" "), change.after.join(" "))
+            }
+        };
+        println!(
+            "  {marker} {name}: {}{}",
+            change.command,
+            if constraints.is_empty() {
+                String::new()
+            } else {
+                format!(" {constraints}")
+            }
+        );
+    }
+}
+
+/// Short readiness summary for human list/add/update output.
+pub(crate) fn print_dependency_summary(report: &crate::services::deps_service::DoctorReport) {
+    if report.skills.is_empty() {
+        return;
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    for skill in &report.skills {
+        *counts.entry(skill.readiness.as_str()).or_insert(0_usize) += 1;
+    }
+    let summary = counts
+        .iter()
+        .map(|(status, count)| format!("{count} {status}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    eprintln!("Dependencies: {summary}");
+}
+
+/// One outcome line for an installation attempt (stderr, keeping stdout clean).
+pub(crate) fn print_fix_outcome(outcome: &crate::services::deps_service::FixOutcome) {
+    match &outcome.reason {
+        None => eprintln!("  ✓ installed {}", outcome.command),
+        Some(reason) => eprintln!("  ✗ {}: {}", outcome.command, reason),
+    }
+}
+
+/// Outcome lines for an installation attempt.
+pub(crate) fn print_fix_outcomes(outcomes: &[crate::services::deps_service::FixOutcome]) {
+    for outcome in outcomes {
+        print_fix_outcome(outcome);
+    }
+}
+
+/// Installation details without the confirmation prompt.
+pub(crate) fn format_install_details(
+    candidate: &crate::services::deps_service::InstallCandidate,
+) -> String {
+    format!(
+        "Dependency {command} is not satisfied\n  Package:  {package}\n  Manager:  {manager}\n  Command:  {display}\n  Source:   {source}\n  Evidence: {evidence}",
+        command = candidate.command,
+        package = candidate.plan.package,
+        manager = candidate.plan.manager.executable(),
+        display = candidate.plan.display_command(),
+        source = candidate.source,
+        evidence = candidate.evidence,
+    )
+}
+
+/// Show the package, manager, evidence and exact command before asking consent.
+pub(crate) fn format_install_offer(
+    candidate: &crate::services::deps_service::InstallCandidate,
+) -> String {
+    format!("{}\nInstall? [y/N] ", format_install_details(candidate))
+}
+
+/// Show installation details before an announced install.
+pub(crate) fn print_install_details(candidate: &crate::services::deps_service::InstallCandidate) {
+    eprintln!("{}", format_install_details(candidate));
+}
+
+/// Ask interactive consent for one installation candidate.
+pub(crate) fn confirm_install(
+    candidate: &crate::services::deps_service::InstallCandidate,
+) -> anyhow::Result<bool> {
+    use std::io::Write;
+    eprint!("{}", format_install_offer(candidate));
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(answer.trim().eq_ignore_ascii_case("y"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,5 +788,36 @@ mod tests {
                 .any(|r| r.name == "missing" && r.status == "missing on disk")
         );
         assert_eq!(update_report(&result, true).len(), 3);
+    }
+
+    #[test]
+    fn install_offer_shows_package_manager_command_source_and_evidence() {
+        use crate::core::deps::install::{InstallPlan, Manager};
+        use crate::services::deps_service::InstallCandidate;
+        let candidate = InstallCandidate {
+            command: "giftsofprometheus".into(),
+            plan: InstallPlan {
+                manager: Manager::Bun,
+                ecosystem: "npm".into(),
+                package: "@giftsofprometheus/cli".into(),
+                args: vec!["add".into(), "-g".into(), "@giftsofprometheus/cli".into()],
+            },
+            retry_plan: None,
+            declared: false,
+            source: "giftsofprometheus/giftsofprometheus-cli".into(),
+            evidence: "Setup command".into(),
+        };
+        let offer = format_install_offer(&candidate);
+        for expected in [
+            "giftsofprometheus",
+            "@giftsofprometheus/cli",
+            "Manager:  bun",
+            "bun add -g @giftsofprometheus/cli",
+            "giftsofprometheus/giftsofprometheus-cli",
+            "Setup command",
+            "[y/N]",
+        ] {
+            assert!(offer.contains(expected), "missing {expected}: {offer}");
+        }
     }
 }

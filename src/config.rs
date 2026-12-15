@@ -16,7 +16,7 @@ pub struct Cli {
     pub dir: Option<PathBuf>,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Debug)]
 pub enum Commands {
     /// Install a skill from GitHub
     Add {
@@ -34,6 +34,10 @@ pub enum Commands {
         /// Download the full repo (disable sparse clone)
         #[arg(long)]
         no_sparse: bool,
+
+        /// Skip dependency analysis and checks
+        #[arg(long)]
+        no_deps: bool,
     },
 
     /// Remove an installed skill
@@ -62,6 +66,10 @@ pub enum Commands {
         /// Download the full repo (disable sparse clone)
         #[arg(long)]
         no_sparse: bool,
+
+        /// Skip dependency analysis and checks
+        #[arg(long)]
+        no_deps: bool,
     },
 
     /// List installed skills
@@ -73,6 +81,32 @@ pub enum Commands {
         /// Print a table instead of the interactive browser
         #[arg(long, conflicts_with = "json")]
         plain: bool,
+
+        /// Skip dependency analysis and checks
+        #[arg(long)]
+        no_deps: bool,
+    },
+
+    /// Diagnose skill dependencies and offer to install them
+    Doctor {
+        /// Diagnose one named skill
+        name: Option<String>,
+
+        /// Offer to resolve detected problems
+        #[arg(long)]
+        fix: bool,
+
+        /// Approve unattended installation of declared dependencies
+        #[arg(long, requires = "fix")]
+        yes: bool,
+
+        /// Trust this installation source for unattended installs
+        #[arg(long, requires = "fix")]
+        trust_source: Option<String>,
+
+        /// Emit machine-readable diagnostics
+        #[arg(long)]
+        json: bool,
     },
 
     /// Print the embedded agent manual (core, or a topic)
@@ -112,6 +146,40 @@ impl Cli {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn test_doctor_parses_flags() {
+        let cli = Cli::parse_from([
+            "tome",
+            "doctor",
+            "demo",
+            "--fix",
+            "--yes",
+            "--trust-source",
+            "owner/repo",
+            "--json",
+        ]);
+        match cli.command {
+            Commands::Doctor {
+                name,
+                fix,
+                yes,
+                trust_source,
+                json,
+            } => {
+                assert_eq!(name.as_deref(), Some("demo"));
+                assert!(fix && yes && json);
+                assert_eq!(trust_source.as_deref(), Some("owner/repo"));
+            }
+            other => panic!("wrong command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_doctor_yes_requires_fix() {
+        assert!(Cli::try_parse_from(["tome", "doctor", "--yes"]).is_err());
+        assert!(Cli::try_parse_from(["tome", "doctor"]).is_ok());
+    }
 
     #[test]
     fn test_skills_dir_default_is_home_based() {

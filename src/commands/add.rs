@@ -10,6 +10,7 @@ pub fn execute(
     path_override: Option<String>,
     force: bool,
     sparse: bool,
+    no_deps: bool,
     skills_dir: &Path,
     manifest_path: &Path,
 ) -> Result<()> {
@@ -42,6 +43,14 @@ pub fn execute(
     }
     if !crate::output::browse_report("Install results", &mut report)? {
         print_install_result(&result);
+    }
+
+    if !no_deps && !result.installed.is_empty() {
+        let dependencies = crate::services::DependencyService::with_manifest_path(
+            skills_dir.to_path_buf(),
+            manifest_path.to_path_buf(),
+        );
+        super::deps::check_and_summarize(&dependencies, &result.installed);
     }
 
     Ok(())

@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Deterministic skill dependency analysis from `metadata.tome.requires` /
+  `metadata.tome.install.<command>` declarations and recognized setup
+  instructions, with declared/inferred provenance and supporting hints.
+- `tome doctor [name]`, `--fix`, `--yes --trust-source owner/repo` and `--json`
+  for dependency diagnostics and consent-checked package-manager installation
+  (Bun before npm, uv before pipx, cargo, brew).
+- Dependency readiness in `add`, `update`, `list` and the TUI inventory; `i`
+  offers installation for missing/incompatible requirements. `--no-deps` skips
+  analysis, checks and prompts on `add`, `update` and `list`.
+- Requirements before/after constraint diffs on `tome update`, with an
+  interactive installation offer.
+
+### Changed
+- `tome update` reports requirement changes and offers installation separately;
+  removing a skill never uninstalls shared tools.
+- Documentation aligned around implemented behavior, hints, conflict provenance
+  and the `cargo gc` quality gate.
+
 ## [0.11.0] - 2026-11-23
 
 ### Added

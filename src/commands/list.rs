@@ -9,12 +9,13 @@ use crate::core::parse_source;
 use crate::style::{self, BOLD, CYAN, DIM};
 
 pub fn execute(json: bool, skills_dir: &Path, manifest_path: &Path) -> Result<()> {
-    execute_options(json, false, skills_dir, manifest_path)
+    execute_options(json, false, false, skills_dir, manifest_path)
 }
 
 pub fn execute_options(
     json: bool,
     plain: bool,
+    no_deps: bool,
     skills_dir: &Path,
     manifest_path: &Path,
 ) -> Result<()> {
@@ -59,19 +60,35 @@ pub fn execute_options(
     if was_rebuilt {
         manifest.save(manifest_path)?;
     }
+    let dependency_service = if no_deps || json {
+        None
+    } else {
+        Some(crate::services::DependencyService::with_manifest_path(
+            skills_dir.to_path_buf(),
+            manifest_path.to_path_buf(),
+        ))
+    };
+    let mut dependency_session = dependency_service
+        .as_ref()
+        .and_then(super::deps::open_session);
     if json {
         output_json(&manifest, &untracked)?;
     } else if !plain
         && crate::tui::automatic_available()
         && !(manifest.is_empty() && untracked.is_empty())
     {
-        manage_inventory(
-            skills_dir,
-            manifest_path,
-            build_rows(&manifest, &stale, &untracked),
-        )?;
+        let mut rows = build_rows(&manifest, &stale, &untracked);
+        if let Some(session) = dependency_session.as_mut() {
+            super::deps::annotate_rows(session, &mut rows);
+        }
+        manage_inventory(skills_dir, manifest_path, rows, dependency_session.as_mut())?;
     } else {
         output_table(&manifest, &untracked);
+        if let Some(service) = &dependency_service
+            && !manifest.is_empty()
+        {
+            super::deps::print_readiness_summary(service);
+        }
     }
 
     Ok(())
@@ -88,6 +105,7 @@ pub(crate) fn manifest_rows(manifest: &Manifest) -> Vec<crate::tui::ListItem> {
             source: parse_source::repo_label(&entry.source).into(),
             version: display_version(&entry.version).into(),
             status: "tracked".into(),
+            readiness: None,
             selected: false,
             removable: true,
         })
@@ -113,6 +131,7 @@ fn build_rows(
         version: display_version(&skill.version).into(),
         source: "no repository".into(),
         status: "untracked".into(),
+        readiness: None,
         selected: false,
         removable: false,
     }));
@@ -131,6 +150,7 @@ fn manage_inventory(
     skills_dir: &Path,
     manifest_path: &Path,
     mut rows: Vec<crate::tui::ListItem>,
+    mut dependency_session: Option<&mut crate::services::deps_service::DependencySession>,
 ) -> Result<()> {
     use crate::tui::{ListMode, ListOutcome, ListResume};
     let service = crate::services::SkillService::with_manifest_path(
@@ -141,6 +161,29 @@ fn manage_inventory(
     loop {
         let (outcome, session) =
             crate::tui::run_list_resuming("Installed skills", &mut rows, ListMode::Manage, resume)?;
+        if outcome == ListOutcome::InstallDependencies {
+            let old = std::mem::take(&mut rows);
+            let notice = match (session.focus.as_deref(), dependency_session.as_deref_mut()) {
+                (Some(name), Some(dependencies)) => {
+                    super::deps::install_for_skill(dependencies, name)
+                        .unwrap_or_else(|error| format!("{name}: {error:#}"))
+                }
+                (Some(name), None) => format!("{name}: dependency checks disabled"),
+                (None, _) => "No focused skill".into(),
+            };
+            rows = inventory_rows(skills_dir, manifest_path)?;
+            if let Some(dependencies) = dependency_session.as_deref_mut() {
+                super::deps::annotate_rows(dependencies, &mut rows);
+            }
+            resume = session;
+            resume.focus = resume_focus(&old, &rows, resume.focus.as_deref());
+            resume.notice = Some(notice);
+            if rows.is_empty() {
+                println!("No skills installed.");
+                break;
+            }
+            continue;
+        }
         if outcome != ListOutcome::Remove {
             break;
         }
@@ -164,6 +207,12 @@ fn manage_inventory(
         let removed = service.remove_selected(&names)?;
         let old = std::mem::take(&mut rows);
         rows = inventory_rows(skills_dir, manifest_path)?;
+        if let Some(dependencies) = dependency_session.as_deref_mut() {
+            if let Err(error) = dependencies.reload() {
+                super::deps::warn_dependency_error(error);
+            }
+            super::deps::annotate_rows(dependencies, &mut rows);
+        }
         resume = session;
         resume.focus = resume_focus(&old, &rows, resume.focus.as_deref());
         resume.notice = Some(format!("Removed {} skill(s)", removed.len()));
