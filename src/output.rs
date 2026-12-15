@@ -346,6 +346,117 @@ pub(crate) fn update_report(
     rows
 }
 
+#[derive(serde::Serialize)]
+struct JsonDoctor {
+    skills: Vec<JsonSkill>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonSkill {
+    name: String,
+    readiness: String,
+    requirements: Vec<JsonRequirement>,
+    conflicts: Vec<JsonConflict>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonRequirement {
+    command: String,
+    version: Option<String>,
+    readiness: String,
+    constraints: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonConflict {
+    command: String,
+    sources: Vec<String>,
+}
+
+/// Human-readable dependency diagnostics.
+pub(crate) fn print_doctor(report: &crate::services::deps_service::DoctorReport) {
+    println!("{:<20} {:<14} REQUIREMENTS", "SKILL", "STATUS");
+    for skill in &report.skills {
+        let requirements = if skill.checks.is_empty() {
+            "—".to_string()
+        } else {
+            skill
+                .checks
+                .iter()
+                .map(|check| {
+                    let mark = match check.readiness {
+                        crate::core::deps::probe::Readiness::Ready => "✓",
+                        crate::core::deps::probe::Readiness::Unknown => "?",
+                        _ => "✗",
+                    };
+                    let constraints = check.constraints.join(" ");
+                    format!(
+                        "{mark} {}{}",
+                        check.command,
+                        if constraints.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {constraints}")
+                        }
+                    )
+                    .trim()
+                    .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+        println!(
+            "{:<20} {:<14} {}",
+            skill.name,
+            skill.readiness.as_str(),
+            requirements
+        );
+    }
+}
+
+/// Machine-readable dependency diagnostics.
+pub(crate) fn doctor_json(
+    report: &crate::services::deps_service::DoctorReport,
+) -> anyhow::Result<String> {
+    let skills = report
+        .skills
+        .iter()
+        .map(|skill| JsonSkill {
+            name: skill.name.clone(),
+            readiness: skill.readiness.as_str().to_string(),
+            requirements: skill
+                .checks
+                .iter()
+                .map(|check| JsonRequirement {
+                    command: check.command.clone(),
+                    version: check.installed_version.clone(),
+                    readiness: check.readiness.as_str().to_string(),
+                    constraints: check.constraints.clone(),
+                })
+                .collect(),
+            conflicts: skill
+                .conflicts
+                .iter()
+                .map(|conflict| JsonConflict {
+                    command: conflict.command.clone(),
+                    sources: conflict.requirements.clone(),
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(serde_json::to_string_pretty(&JsonDoctor { skills })?)
+}
+
+/// Outcome lines for an installation attempt.
+pub(crate) fn print_fix_outcomes(outcomes: &[crate::services::deps_service::FixOutcome]) {
+    for outcome in outcomes {
+        match &outcome.reason {
+            None => println!("  ✓ installed {}", outcome.command),
+            Some(reason) => println!("  ✗ {}: {}", outcome.command, reason),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

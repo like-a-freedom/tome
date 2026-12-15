@@ -19,7 +19,7 @@ use anyhow::Result;
 
 pub use config::Cli;
 
-pub fn run(cli: Cli) -> Result<()> {
+pub fn run(cli: Cli) -> Result<i32> {
     let skills_dir = cli.skills_dir();
     let manifest_path = cli.manifest_path();
 
@@ -36,9 +36,11 @@ pub fn run(cli: Cli) -> Result<()> {
             !no_sparse,
             &skills_dir,
             &manifest_path,
-        ),
+        )
+        .map(|()| 0),
         config::Commands::Remove { name, force } => {
             commands::remove::execute_options(name.as_deref(), force, &skills_dir, &manifest_path)
+                .map(|()| 0)
         }
         config::Commands::Update {
             name,
@@ -52,13 +54,31 @@ pub fn run(cli: Cli) -> Result<()> {
             !no_sparse,
             &skills_dir,
             &manifest_path,
-        ),
+        )
+        .map(|()| 0),
         config::Commands::List { json, plain } => {
-            commands::list::execute_options(json, plain, &skills_dir, &manifest_path)
+            commands::list::execute_options(json, plain, &skills_dir, &manifest_path).map(|()| 0)
         }
         config::Commands::Export { interactive } => {
-            commands::export::execute_options(interactive, &skills_dir, &manifest_path)
+            commands::export::execute_options(interactive, &skills_dir, &manifest_path).map(|()| 0)
         }
-        config::Commands::Skill { topic } => commands::skill::execute(topic.as_deref()),
+        config::Commands::Doctor {
+            name,
+            fix,
+            yes,
+            trust_source,
+            json,
+            no_deps,
+        } => commands::doctor::execute(
+            name.as_deref(),
+            fix,
+            yes,
+            trust_source.as_deref(),
+            json,
+            no_deps,
+            &skills_dir,
+            &manifest_path,
+        ),
+        config::Commands::Skill { topic } => commands::skill::execute(topic.as_deref()).map(|()| 0),
     }
 }

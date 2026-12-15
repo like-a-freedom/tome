@@ -1464,3 +1464,110 @@ fn skill_command_prints_embedded_manual_and_rejects_unknown_topic() {
         .failure()
         .stderr(predicate::str::contains("commands"));
 }
+
+fn doctor_fixture(temp: &TempDir, name: &str, content: &str) -> std::path::PathBuf {
+    let skills_dir = temp.path().join("skills");
+    let skill_dir = skills_dir.join(name);
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(skill_dir.join("SKILL.md"), content).unwrap();
+    let manifest = format!(
+        r#"{{"skills":{{"{name}":{{"source":"owner/repo","path":"{name}","updated":"u","version":"","description":"d","commit":"c","branch":"main","remote":"r"}}}}}}"#
+    );
+    fs::write(skills_dir.join(".skills.json"), manifest).unwrap();
+    skills_dir
+}
+
+#[test]
+fn doctor_reports_missing_dependency_and_returns_two() {
+    let temp = TempDir::new().unwrap();
+    let skills_dir = doctor_fixture(
+        &temp,
+        "demo",
+        "---\nname: demo\ndescription: d\nmetadata:\n  tome.requires: |\n    absent-tool >=2\n---\n",
+    );
+    Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .arg("doctor")
+        .assert()
+        .code(2)
+        .stdout(predicate::str::contains("missing"))
+        .stdout(predicate::str::contains("absent-tool"));
+}
+
+#[test]
+fn doctor_json_output_is_machine_readable() {
+    let temp = TempDir::new().unwrap();
+    let skills_dir = doctor_fixture(
+        &temp,
+        "demo",
+        "---\nname: demo\ndescription: d\nmetadata:\n  tome.requires: |\n    absent-tool >=2\n---\n",
+    );
+    let output = Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .args(["doctor", "--json"])
+        .assert()
+        .code(2)
+        .get_output()
+        .stdout
+        .clone();
+    let parsed: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(parsed["skills"][0]["name"], "demo");
+    assert_eq!(parsed["skills"][0]["readiness"], "missing");
+}
+
+#[test]
+fn doctor_no_deps_skips_analysis_and_returns_zero() {
+    let temp = TempDir::new().unwrap();
+    let skills_dir = doctor_fixture(
+        &temp,
+        "demo",
+        "---\nname: demo\ndescription: d\nmetadata:\n  tome.requires: |\n    absent-tool >=2\n---\n",
+    );
+    Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .args(["doctor", "--no-deps"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn doctor_named_skill_limits_output() {
+    let temp = TempDir::new().unwrap();
+    let skills_dir = temp.path().join("skills");
+    doctor_fixture(&temp, "demo", "---\nname: demo\ndescription: d\n---\n");
+    let other = skills_dir.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(
+        other.join("SKILL.md"),
+        "---\nname: other\ndescription: d\n---\n",
+    )
+    .unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(skills_dir.join(".skills.json")).unwrap()).unwrap();
+    let skills = manifest["skills"].as_object_mut().unwrap();
+    skills.insert(
+        "other".to_string(),
+        serde_json::json!({"source":"owner/repo","path":"other","updated":"u","version":"","description":"d","commit":"c","branch":"main","remote":"r"}),
+    );
+    fs::write(
+        skills_dir.join(".skills.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let output = Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .args(["doctor", "demo"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("demo"));
+    assert!(!text.contains("other"));
+}
