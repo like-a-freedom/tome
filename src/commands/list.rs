@@ -66,11 +66,11 @@ pub fn execute_options(
         && crate::tui::automatic_available()
         && !(manifest.is_empty() && untracked.is_empty())
     {
-        manage_inventory(
-            skills_dir,
-            manifest_path,
-            build_rows(&manifest, &stale, &untracked),
-        )?;
+        let mut rows = build_rows(&manifest, &stale, &untracked);
+        if !no_deps {
+            super::deps::annotate_rows(skills_dir, manifest_path, &mut rows)?;
+        }
+        manage_inventory(skills_dir, manifest_path, rows, no_deps)?;
     } else {
         output_table(&manifest, &untracked);
         if !no_deps && !manifest.is_empty() {
@@ -92,6 +92,7 @@ pub(crate) fn manifest_rows(manifest: &Manifest) -> Vec<crate::tui::ListItem> {
             source: parse_source::repo_label(&entry.source).into(),
             version: display_version(&entry.version).into(),
             status: "tracked".into(),
+            readiness: String::new(),
             selected: false,
             removable: true,
         })
@@ -117,6 +118,7 @@ fn build_rows(
         version: display_version(&skill.version).into(),
         source: "no repository".into(),
         status: "untracked".into(),
+        readiness: String::new(),
         selected: false,
         removable: false,
     }));
@@ -135,6 +137,7 @@ fn manage_inventory(
     skills_dir: &Path,
     manifest_path: &Path,
     mut rows: Vec<crate::tui::ListItem>,
+    no_deps: bool,
 ) -> Result<()> {
     use crate::tui::{ListMode, ListOutcome, ListResume};
     let service = crate::services::SkillService::with_manifest_path(
@@ -145,6 +148,25 @@ fn manage_inventory(
     loop {
         let (outcome, session) =
             crate::tui::run_list_resuming("Installed skills", &mut rows, ListMode::Manage, resume)?;
+        if outcome == ListOutcome::InstallDependencies {
+            let old = std::mem::take(&mut rows);
+            let notice = match session.focus.as_deref() {
+                Some(name) => super::deps::install_for_skill(skills_dir, manifest_path, name)?,
+                None => "No focused skill".into(),
+            };
+            rows = inventory_rows(skills_dir, manifest_path)?;
+            if !no_deps {
+                super::deps::annotate_rows(skills_dir, manifest_path, &mut rows)?;
+            }
+            resume = session;
+            resume.focus = resume_focus(&old, &rows, resume.focus.as_deref());
+            resume.notice = Some(notice);
+            if rows.is_empty() {
+                println!("No skills installed.");
+                break;
+            }
+            continue;
+        }
         if outcome != ListOutcome::Remove {
             break;
         }
@@ -168,6 +190,9 @@ fn manage_inventory(
         let removed = service.remove_selected(&names)?;
         let old = std::mem::take(&mut rows);
         rows = inventory_rows(skills_dir, manifest_path)?;
+        if !no_deps {
+            super::deps::annotate_rows(skills_dir, manifest_path, &mut rows)?;
+        }
         resume = session;
         resume.focus = resume_focus(&old, &rows, resume.focus.as_deref());
         resume.notice = Some(format!("Removed {} skill(s)", removed.len()));

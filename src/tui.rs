@@ -23,6 +23,7 @@ const MIN_COLS: u16 = 24;
 const DETAIL_CHROME: usize = 6;
 const WIDE_COLS: usize = 72;
 const ROW_PREFIX: usize = 6;
+const READINESS_COL_WIDTH: usize = 12;
 
 pub struct SelectItem {
     pub name: String,
@@ -37,6 +38,7 @@ pub struct ListItem {
     pub source: String,
     pub version: String,
     pub status: String,
+    pub readiness: String,
     pub selected: bool,
     /// Tome owns this skill and may remove it; untracked directories are read-only.
     pub removable: bool,
@@ -56,6 +58,8 @@ pub enum ListOutcome {
     Back,
     /// Manage mode: the caller should remove the marked items.
     Remove,
+    /// The user requested dependency installation for the focused skill.
+    InstallDependencies,
 }
 
 trait Entry {
@@ -70,6 +74,9 @@ trait Entry {
         ""
     }
     fn status(&self) -> &str {
+        ""
+    }
+    fn readiness(&self) -> &str {
         ""
     }
     fn removable(&self) -> bool;
@@ -113,6 +120,9 @@ impl Entry for ListItem {
     fn status(&self) -> &str {
         &self.status
     }
+    fn readiness(&self) -> &str {
+        &self.readiness
+    }
     fn removable(&self) -> bool {
         self.removable
     }
@@ -145,6 +155,7 @@ fn apply_filter<T: Entry>(items: &[T], query: &str) -> Vec<usize> {
                 item.source(),
                 item.version(),
                 item.status(),
+                item.readiness(),
             ]
             .map(str::to_lowercase);
             query
@@ -171,6 +182,7 @@ struct TuiState {
     back: bool,
     notice: Option<String>,
     remove: bool,
+    install_deps: bool,
 }
 impl TuiState {
     fn new(item_count: usize, height: usize) -> Self {
@@ -190,6 +202,7 @@ impl TuiState {
             back: false,
             notice: None,
             remove: false,
+            install_deps: false,
         }
     }
     fn refilter<T: Entry>(&mut self, items: &[T]) {
@@ -305,8 +318,8 @@ const HINTS_UNFOCUSED: &str =
     "Arrows/j/k: navigate · PgUp/PgDn · Home/End · /: filter · d: details";
 const HINTS_NARROW: &str = "jk/Up/Dn PgUp/Dn /search d/info";
 const HINTS_FOCUSED: &str = "Type to search · Alt-Space: space · Esc: list · Space/Enter: select";
-const HINTS_MANAGE: &str = "Arrows/jk · Space mark · a/n all · Tab marked · x remove · / filter";
-const HINTS_MANAGE_NARROW: &str = "jk/Up/Dn Spc mark a/n all x rm /search d/info";
+const HINTS_MANAGE: &str = "Arrows/jk · Space mark · a/n all · Tab marked · x remove · i deps";
+const HINTS_MANAGE_NARROW: &str = "jk Spc a/n x rm i deps /search d/info";
 const HINTS_FOCUSED_MANAGE: &str = "Type to search · Alt-Space: space · Esc: list · Space: mark";
 
 fn clean(text: &str) -> String {
@@ -398,6 +411,22 @@ fn status_ink(status: &str) -> Ink {
     }
 }
 
+fn readiness_ink(readiness: &str) -> Ink {
+    match readiness.to_ascii_lowercase().as_str() {
+        "ready" => Ink::Ok,
+        "unknown" => Ink::Warn,
+        "missing" | "incompatible" | "conflict" => Ink::Danger,
+        _ => Ink::Dim,
+    }
+}
+
+fn needs_install(readiness: &str) -> bool {
+    matches!(
+        readiness.to_ascii_lowercase().as_str(),
+        "missing" | "incompatible" | "conflict" | "unknown"
+    )
+}
+
 fn rule_line(label: &str, width: usize) -> String {
     let mut line = format!("─ {label} ");
     line.push_str(&"─".repeat(width.saturating_sub(display_width(&line))));
@@ -422,6 +451,17 @@ fn detail_lines<T: Entry>(item: &T, width: usize) -> Vec<Vec<Span>> {
         vec![
             span("  Status    ", Ink::Dim),
             span(item.status().to_string(), status_ink(item.status())),
+        ],
+        vec![
+            span("  Readiness ", Ink::Dim),
+            span(
+                if item.readiness().is_empty() {
+                    "—".to_string()
+                } else {
+                    item.readiness().to_string()
+                },
+                readiness_ink(item.readiness()),
+            ),
         ],
         Vec::new(),
         vec![span("  Description", Ink::Dim)],
@@ -557,8 +597,8 @@ fn build_render_buffer<T: Entry>(items: &[T], state: &TuiState, _desc_width: usi
 
     lines.push(vec![span(
         match state.mode {
-            ListMode::Manage => "Space mark · x remove · d details · q close",
-            ListMode::Browse => "d details · / search · q close",
+            ListMode::Manage => "Space mark · x remove · i install deps · d details · q close",
+            ListMode::Browse => "d details · i install deps · / search · q close",
             ListMode::Select if width < WIDE_COLS => "Space toggle · a/n all/none · Tab selected",
             ListMode::Select => "Space toggle · a/n all/none · Tab selected · Enter continue",
             ListMode::Review if width < WIDE_COLS => "y remove ALL · Enter/q cancel · b back",
@@ -630,6 +670,16 @@ fn build_render_buffer<T: Entry>(items: &[T], state: &TuiState, _desc_width: usi
                         Ink::Plain,
                     ));
                     row.push(span("  ", Ink::Plain));
+                    let readiness = item.readiness();
+                    if !readiness.is_empty() {
+                        row.push(span(readiness.to_string(), readiness_ink(readiness)));
+                        row.push(span(
+                            " ".repeat(
+                                READINESS_COL_WIDTH.saturating_sub(display_width(readiness)),
+                            ),
+                            Ink::Plain,
+                        ));
+                    }
                     row.push(span(item.status().to_string(), status_ink(item.status())));
                     row.push(span("  ·  ", Ink::Dim));
                     row.push(span(
@@ -733,10 +783,16 @@ fn build_render_buffer<T: Entry>(items: &[T], state: &TuiState, _desc_width: usi
                         span("  ·  n clear", Ink::Dim),
                     ]
                 } else {
-                    vec![span("Space mark · x remove focused · q close", Ink::Dim)]
+                    vec![span(
+                        "Space mark · x remove focused · i install deps · q close",
+                        Ink::Dim,
+                    )]
                 }
             }
-            ListMode::Browse => vec![span("d details · / search · q close", Ink::Dim)],
+            ListMode::Browse => vec![span(
+                "d details · i install deps · / search · q close",
+                Ink::Dim,
+            )],
             ListMode::Review => vec![
                 span("y", Ink::Accent),
                 span(format!(" remove {} reviewed", items.len()), Ink::Plain),
@@ -927,6 +983,21 @@ fn handle_key<T: Entry>(
             }
             None
         }
+        KeyCode::Char('i') if matches!(state.mode, ListMode::Browse | ListMode::Manage) => {
+            let &i = state.filtered.get(state.cursor)?;
+            let readiness = items[i].readiness().to_string();
+            if needs_install(&readiness) {
+                state.install_deps = true;
+                return Some(Ok(()));
+            }
+            let message = if readiness.is_empty() {
+                "dependency checks unavailable"
+            } else {
+                "no missing dependencies"
+            };
+            state.notice = Some(format!("{}: {message}", items[i].name()));
+            None
+        }
         KeyCode::Char('b') if state.mode == ListMode::Review => {
             state.back = true;
             Some(Ok(()))
@@ -1062,6 +1133,8 @@ fn exit_outcome(result: Result<()>, state: &TuiState) -> ListOutcome {
         ListOutcome::Cancelled
     } else if state.remove {
         ListOutcome::Remove
+    } else if state.install_deps {
+        ListOutcome::InstallDependencies
     } else if state.back {
         ListOutcome::Back
     } else {
@@ -2934,5 +3007,86 @@ mod tests {
                 assert!(cells < 40, "{cells} cells: {line}");
             }
         }
+    }
+
+    // === dependency readiness ===
+
+    fn dependency_item(name: &str, readiness: &str) -> ListItem {
+        ListItem {
+            name: name.into(),
+            source: "owner/repo".into(),
+            status: "tracked".into(),
+            readiness: readiness.into(),
+            removable: true,
+            ..ListItem::default()
+        }
+    }
+
+    #[test]
+    fn wide_row_shows_dependency_readiness() {
+        let items = vec![dependency_item("giftsofprometheus", "missing")];
+        let state = TuiState::new(1, 14);
+        let frame = plain_frame(&build_render_buffer(&items, &state, 0));
+        let row = frame.lines().nth(5).unwrap();
+        assert!(row.contains("missing"), "{row}");
+        assert!(row.contains("tracked"), "{row}");
+    }
+
+    #[test]
+    fn details_show_dependency_readiness() {
+        let items = vec![dependency_item("skill", "incompatible")];
+        let mut state = manage_state(items.len());
+        state.details = true;
+        let frame = plain_frame(&build_render_buffer(&items, &state, 0));
+        assert!(frame.contains("Readiness"), "{frame}");
+        assert!(frame.contains("incompatible"), "{frame}");
+    }
+
+    #[test]
+    fn filter_matches_dependency_readiness() {
+        let items = vec![
+            dependency_item("one", "ready"),
+            dependency_item("two", "missing"),
+        ];
+        let mut state = TuiState::new(items.len(), 10);
+        state.filter.query = "missing".into();
+        state.refilter(&items);
+        assert_eq!(state.filtered, vec![1]);
+    }
+
+    #[test]
+    fn install_key_requests_install_for_focused_unmet_skill() {
+        let mut items = vec![
+            dependency_item("other", "missing"),
+            dependency_item("giftsofprometheus", "missing"),
+        ];
+        let mut state = manage_state(items.len());
+        state.cursor = 1;
+        let result = handle_key(key(KeyCode::Char('i')), &mut items, &mut state);
+        assert!(matches!(result, Some(Ok(()))));
+        assert_eq!(
+            exit_outcome(Ok(()), &state),
+            ListOutcome::InstallDependencies
+        );
+        let session = state.resume(&items);
+        assert_eq!(session.focus.as_deref(), Some("giftsofprometheus"));
+    }
+
+    #[test]
+    fn install_key_notices_when_focused_skill_is_ready() {
+        let mut items = vec![dependency_item("ready-skill", "ready")];
+        let mut state = manage_state(items.len());
+        let result = handle_key(key(KeyCode::Char('i')), &mut items, &mut state);
+        assert!(result.is_none());
+        assert_eq!(exit_outcome(Ok(()), &state), ListOutcome::Accepted);
+        assert!(
+            state
+                .notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("no missing dependencies"),
+            "{:?}",
+            state.notice
+        );
     }
 }

@@ -490,6 +490,33 @@ pub(crate) fn print_fix_outcomes(outcomes: &[crate::services::deps_service::FixO
     }
 }
 
+/// Show the package, manager, evidence and exact command before asking consent.
+pub(crate) fn format_install_offer(
+    candidate: &crate::services::deps_service::InstallCandidate,
+) -> String {
+    format!(
+        "Dependency {command} is not satisfied\n  Package:  {package}\n  Manager:  {manager}\n  Command:  {display}\n  Source:   {source}\n  Evidence: {evidence}\nInstall? [y/N] ",
+        command = candidate.command,
+        package = candidate.plan.package,
+        manager = candidate.plan.manager.executable(),
+        display = candidate.plan.display_command(),
+        source = candidate.source,
+        evidence = candidate.evidence,
+    )
+}
+
+/// Ask interactive consent for one installation candidate.
+pub(crate) fn confirm_install(
+    candidate: &crate::services::deps_service::InstallCandidate,
+) -> anyhow::Result<bool> {
+    use std::io::Write;
+    print!("{}", format_install_offer(candidate));
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(answer.trim().eq_ignore_ascii_case("y"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,5 +724,35 @@ mod tests {
                 .any(|r| r.name == "missing" && r.status == "missing on disk")
         );
         assert_eq!(update_report(&result, true).len(), 3);
+    }
+
+    #[test]
+    fn install_offer_shows_package_manager_command_source_and_evidence() {
+        use crate::core::deps::install::{InstallPlan, Manager};
+        use crate::services::deps_service::InstallCandidate;
+        let candidate = InstallCandidate {
+            command: "giftsofprometheus".into(),
+            plan: InstallPlan {
+                manager: Manager::Bun,
+                ecosystem: "npm".into(),
+                package: "@giftsofprometheus/cli".into(),
+                args: vec!["add".into(), "-g".into(), "@giftsofprometheus/cli".into()],
+            },
+            declared: false,
+            source: "giftsofprometheus/giftsofprometheus-cli".into(),
+            evidence: "Setup command".into(),
+        };
+        let offer = format_install_offer(&candidate);
+        for expected in [
+            "giftsofprometheus",
+            "@giftsofprometheus/cli",
+            "Manager:  bun",
+            "bun add -g @giftsofprometheus/cli",
+            "giftsofprometheus/giftsofprometheus-cli",
+            "Setup command",
+            "[y/N]",
+        ] {
+            assert!(offer.contains(expected), "missing {expected}: {offer}");
+        }
     }
 }
