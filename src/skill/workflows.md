@@ -25,11 +25,14 @@ Single skill: focus the row and press `x` with nothing marked.
 
 ## Repair missing dependencies
 
-1. `tome doctor` lists readiness for every tracked skill; add a skill name to
-   check one. `--json` is script-friendly.
-2. `tome doctor --fix` shows package, manager, source, evidence and command, then
-   asks for confirmation per install. If Bun fails, a separate prompt can retry
-   with npm.
+1. `tome doctor` prints only problems — declared ones grouped by command with
+   the install command to run, inferred guesses in a short separate section —
+   plus a one-line summary when everything is fine; add a skill name to check
+   one. `--json` is script-friendly and carries full evidence including hints.
+2. `tome doctor --fix` installs what you approve and ends with a one-line
+   tally plus each remaining problem and its manual fix command. Interactive
+   runs show package, manager, source, evidence and command before asking for
+   confirmation per install. If Bun fails, a separate prompt can retry with npm.
 3. For unattended runs, `tome doctor --fix --yes --trust-source owner/repo`
    installs only declared mappings from that source; inferred mappings always
    need a human. Conflicting constraints are reported with every source and are

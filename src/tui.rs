@@ -2881,10 +2881,14 @@ mod tests {
         let buf = render_at_list(&items, &state);
         assert!(buf.contains("\x1B[1m"), "title is bold");
         assert!(buf.contains("\x1B[2m"), "secondary text is dim");
-        assert!(
-            buf.contains("\x1B[38;5;"),
-            "accent and status colors come from crossterm"
-        );
+        // Ink colors are named crossterm colors (the project palette is the
+        // basic ANSI set), so compare against the exact sequence crossterm
+        // emits for the accent instead of hardcoding an encoding.
+        let mut accent = String::new();
+        SetForegroundColor(Color::Cyan)
+            .write_ansi(&mut accent)
+            .expect("String write");
+        assert!(buf.contains(&accent), "accent color comes from crossterm");
         assert!(buf.contains("\x1B[7m"), "the focused row is reversed");
         assert!(buf.contains("  ·  "), "sections use a dot separator");
         assert!(buf.contains('─'), "a rule separates header and rows");

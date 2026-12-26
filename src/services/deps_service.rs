@@ -14,6 +14,9 @@ use crate::core::deps::{Conflict, Requirement, intersect_requirements};
 use crate::core::manifest::Manifest;
 use crate::services::ServiceConfig;
 
+/// Reason recorded when an install was not attempted for lack of consent.
+pub const CONSENT_REQUIRED: &str = "consent required";
+
 pub const DOCTOR_OK: i32 = 0;
 pub const DOCTOR_VIOLATION: i32 = 2;
 
@@ -393,7 +396,7 @@ impl DependencyService {
                 outcomes.push(FixOutcome {
                     command: candidate.command.clone(),
                     installed: false,
-                    reason: Some("consent required".to_string()),
+                    reason: Some(CONSENT_REQUIRED.to_string()),
                 });
                 continue;
             }

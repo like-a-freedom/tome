@@ -1,7 +1,13 @@
+use crate::core::deps::probe::{CommandCheck, Readiness};
+use crate::services::deps_service::CONSENT_REQUIRED;
 use crate::style::{self, CYAN, DIM, GREEN, YELLOW};
 
-const DOCTOR_SKILL_WIDTH: usize = 20;
-const DOCTOR_STATUS_WIDTH: usize = 14;
+/// Max characters of one hint shown in JSON output; hints can be body
+/// paragraphs lifted from SKILL.md and must never flood a terminal.
+const DOCTOR_HINT_MAX_CHARS: usize = 120;
+
+/// Conflict sources shown inline before collapsing the rest into `--json`.
+const DOCTOR_CONFLICT_SOURCES_SHOWN: usize = 3;
 
 fn check_mark() -> &'static str {
     "\u{2713}"
@@ -378,65 +384,231 @@ struct JsonConflict {
     sources: Vec<String>,
 }
 
-/// Human-readable dependency diagnostics.
-pub(crate) fn print_doctor(report: &crate::services::deps_service::DoctorReport) {
-    let skill_width = DOCTOR_SKILL_WIDTH;
-    let status_width = DOCTOR_STATUS_WIDTH;
-    println!(
-        "{:<skill_width$} {:<status_width$} REQUIREMENTS",
-        "SKILL", "STATUS"
-    );
+fn problem_word(check: &CommandCheck) -> String {
+    match check.readiness {
+        Readiness::Missing => "missing".to_string(),
+        Readiness::Incompatible => check.installed_version.as_ref().map_or_else(
+            || "incompatible".to_string(),
+            |version| format!("incompatible (found {version})"),
+        ),
+        Readiness::Conflict => "conflicting".to_string(),
+        _ => check.readiness.as_str().to_string(),
+    }
+}
+
+fn constraints_suffix(check: &CommandCheck) -> String {
+    if check.constraints.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", check.constraints.join(" "))
+    }
+}
+
+/// One grouped problem: every skill failing the same command check.
+struct ProblemGroup {
+    command: String,
+    word: String,
+    suffix: String,
+    skills: Vec<String>,
+}
+
+/// Human-readable diagnostics: only problems, grouped by command, each with
+/// the exact step that fixes it. Healthy skills collapse into the summary
+/// line; inferred guesses keep a compact section of their own. Hints are
+/// machine-only (`--json`) — they are evidence snippets, not actions.
+pub(crate) fn format_doctor(
+    report: &crate::services::deps_service::DoctorReport,
+    candidates: &[crate::services::deps_service::InstallCandidate],
+    after_fix: bool,
+) -> String {
+    if report.skills.is_empty() {
+        return "No skills to check.\n".to_string();
+    }
+    let total = report.skills.len();
+    let unverifiable = report
+        .skills
+        .iter()
+        .filter(|skill| skill.readiness == Readiness::Unknown)
+        .count();
+
+    let mut declared_groups: Vec<ProblemGroup> = Vec::new();
+    let mut inferred_groups: Vec<ProblemGroup> = Vec::new();
+    let mut conflicts: Vec<(String, Vec<String>)> = Vec::new();
+    let mut conflict_skills: Vec<&str> = Vec::new();
     for skill in &report.skills {
-        let requirements = if skill.checks.is_empty() {
-            "—".to_string()
-        } else {
-            skill
-                .checks
-                .iter()
-                .map(|check| {
-                    let mark = match check.readiness {
-                        crate::core::deps::probe::Readiness::Ready => "✓",
-                        crate::core::deps::probe::Readiness::Unknown => "?",
-                        _ => "✗",
-                    };
-                    let constraints = check.constraints.join(" ");
-                    let provenance = if check.declared {
-                        String::new()
-                    } else {
-                        " (inferred)".to_string()
-                    };
-                    format!(
-                        "{mark} {}{}{}",
-                        check.command,
-                        if constraints.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" {constraints}")
-                        },
-                        provenance
-                    )
-                    .trim()
-                    .to_string()
-                })
-                .collect::<Vec<_>>()
-                .join("  ")
-        };
-        println!(
-            "{:<skill_width$} {:<status_width$} {}",
-            skill.name,
-            skill.readiness.as_str(),
-            requirements
-        );
+        if !skill.conflicts.is_empty() {
+            conflict_skills.push(skill.name.as_str());
+        }
         for conflict in &skill.conflicts {
-            println!(
-                "  conflict {}: {}",
-                conflict.command,
-                conflict.requirements.join(" | ")
+            match conflicts
+                .iter_mut()
+                .find(|(command, _)| *command == conflict.command)
+            {
+                Some((_, sources)) => {
+                    for source in &conflict.requirements {
+                        if !sources.contains(source) {
+                            sources.push(source.clone());
+                        }
+                    }
+                }
+                None => conflicts.push((conflict.command.clone(), conflict.requirements.clone())),
+            }
+        }
+        for check in &skill.checks {
+            // Conflict readiness is rendered from the conflict list below,
+            // which carries every requirement source; a bare check cannot.
+            if !matches!(
+                check.readiness,
+                Readiness::Missing | Readiness::Incompatible
+            ) {
+                continue;
+            }
+            let groups = if check.declared {
+                &mut declared_groups
+            } else {
+                &mut inferred_groups
+            };
+            let key = (
+                check.command.clone(),
+                problem_word(check),
+                constraints_suffix(check),
             );
+            match groups.iter_mut().find(|group| {
+                (
+                    group.command.as_str(),
+                    group.word.as_str(),
+                    group.suffix.as_str(),
+                ) == (key.0.as_str(), key.1.as_str(), key.2.as_str())
+            }) {
+                Some(group) => group.skills.push(skill.name.clone()),
+                None => groups.push(ProblemGroup {
+                    command: key.0,
+                    word: key.1,
+                    suffix: key.2,
+                    skills: vec![skill.name.clone()],
+                }),
+            }
         }
-        if !skill.hints.is_empty() {
-            println!("  hints: {}", skill.hints.join(" | "));
+    }
+
+    let problem_count = declared_groups.len() + conflicts.len();
+    if problem_count == 0 && inferred_groups.is_empty() {
+        let unverifiable_note = if unverifiable > 0 {
+            format!(" ({unverifiable} unverifiable)")
+        } else {
+            String::new()
+        };
+        return if total == 1 {
+            format!("✓ {} OK{unverifiable_note}.\n", report.skills[0].name)
+        } else {
+            format!("✓ All {total} skills OK{unverifiable_note}.\n")
+        };
+    }
+
+    let affected: std::collections::HashSet<&str> = declared_groups
+        .iter()
+        .flat_map(|group| group.skills.iter().map(String::as_str))
+        .chain(
+            inferred_groups
+                .iter()
+                .flat_map(|group| group.skills.iter().map(String::as_str)),
+        )
+        .chain(conflict_skills.iter().copied())
+        .collect();
+    let unverifiable_note = if unverifiable > 0 {
+        format!(" · {unverifiable} unverifiable")
+    } else {
+        String::new()
+    };
+    let mut out = if problem_count > 0 {
+        format!(
+            "✗ {problem_count} problem{} · {} skill{} affected · {total} checked{unverifiable_note}\n",
+            if problem_count == 1 { "" } else { "s" },
+            affected.len(),
+            if affected.len() == 1 { "" } else { "s" },
+        )
+    } else {
+        let inferred_count = inferred_groups.len();
+        format!(
+            "~ {inferred_count} inferred · {} skill{} affected · {total} checked{unverifiable_note}\n",
+            affected.len(),
+            if affected.len() == 1 { "" } else { "s" },
+        )
+    };
+
+    let fix_for = |command: &str| -> String {
+        match candidates.iter().find(|c| c.command == command) {
+            Some(candidate) if after_fix => {
+                format!("run manually: {}", candidate.plan.display_command())
+            }
+            Some(candidate) => format!(
+                "{} (approve here with `tome doctor --fix`)",
+                candidate.plan.display_command()
+            ),
+            None => format!("install `{command}` manually"),
         }
+    };
+
+    for group in &declared_groups {
+        out.push_str(&format!(
+            "\n✗ {}{} {} — affects: {}\n  Fix: {}\n",
+            group.command,
+            group.suffix,
+            group.word,
+            group.skills.join(", "),
+            fix_for(&group.command),
+        ));
+    }
+    for (command, sources) in &conflicts {
+        let shown = sources
+            .iter()
+            .take(DOCTOR_CONFLICT_SOURCES_SHOWN)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let more = if sources.len() > DOCTOR_CONFLICT_SOURCES_SHOWN {
+            format!(
+                " … (+{} more; full list in `tome doctor --json`)",
+                sources.len() - DOCTOR_CONFLICT_SOURCES_SHOWN
+            )
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "\n✗ {command} conflicting requirements: {shown}{more}\n  Fix: align the version ranges in those skills; nothing was installed for `{command}`.\n",
+        ));
+    }
+    if !inferred_groups.is_empty() {
+        out.push_str("\n~ Inferred from skill text (not declared; may be false positives):\n");
+        for group in &inferred_groups {
+            out.push_str(&format!(
+                "  ~ {}{} {} — affects: {}\n",
+                group.command,
+                group.suffix,
+                group.word,
+                group.skills.join(", "),
+            ));
+        }
+        out.push_str("  Full evidence: `tome doctor --json`.\n");
+    }
+    out
+}
+
+/// Print the problems-only doctor report (see `format_doctor`).
+pub(crate) fn print_doctor(
+    report: &crate::services::deps_service::DoctorReport,
+    candidates: &[crate::services::deps_service::InstallCandidate],
+    after_fix: bool,
+) {
+    print!("{}", format_doctor(report, candidates, after_fix));
+}
+
+fn truncate_hint(hint: &str) -> String {
+    if hint.chars().count() <= DOCTOR_HINT_MAX_CHARS {
+        hint.to_string()
+    } else {
+        let truncated: String = hint.chars().take(DOCTOR_HINT_MAX_CHARS).collect();
+        format!("{truncated}…")
     }
 }
 
@@ -473,7 +645,7 @@ pub(crate) fn doctor_json(
                     sources: conflict.requirements.clone(),
                 })
                 .collect(),
-            hints: skill.hints.clone(),
+            hints: skill.hints.iter().map(|hint| truncate_hint(hint)).collect(),
         })
         .collect();
     Ok(serde_json::to_string_pretty(&JsonDoctor { skills })?)
@@ -527,19 +699,76 @@ pub(crate) fn print_dependency_summary(report: &crate::services::deps_service::D
     eprintln!("Dependencies: {summary}");
 }
 
-/// One outcome line for an installation attempt (stderr, keeping stdout clean).
-pub(crate) fn print_fix_outcome(outcome: &crate::services::deps_service::FixOutcome) {
+/// One outcome line for an installation attempt, with the manual command as
+/// the way out when the automatic install did not happen (stderr).
+pub(crate) fn format_fix_outcome(
+    outcome: &crate::services::deps_service::FixOutcome,
+    manual_fix: Option<&str>,
+) -> String {
     match &outcome.reason {
-        None => eprintln!("  ✓ installed {}", outcome.command),
-        Some(reason) => eprintln!("  ✗ {}: {}", outcome.command, reason),
+        None => format!("  ✓ installed {}", outcome.command),
+        Some(reason) if reason == CONSENT_REQUIRED => {
+            let mut line = format!(
+                "  ~ {} skipped: needs consent (interactive `tome doctor --fix` or matching --trust-source)",
+                outcome.command
+            );
+            if let Some(command) = manual_fix {
+                line.push_str(&format!("\n    Fix: run manually: {command}"));
+            }
+            line
+        }
+        Some(reason) => {
+            let mut line = format!("  ✗ {} failed: {}", outcome.command, reason);
+            if let Some(command) = manual_fix {
+                line.push_str(&format!("\n    Fix: run manually: {command}"));
+            }
+            line
+        }
     }
 }
 
-/// Outcome lines for an installation attempt.
-pub(crate) fn print_fix_outcomes(outcomes: &[crate::services::deps_service::FixOutcome]) {
+/// One outcome line for an installation attempt (stderr, keeping stdout clean).
+pub(crate) fn print_fix_outcome(outcome: &crate::services::deps_service::FixOutcome) {
+    eprintln!("{}", format_fix_outcome(outcome, None));
+}
+
+/// Outcome lines for an installation attempt, with manual commands from the
+/// candidates as the fix path for anything not installed.
+pub(crate) fn print_fix_outcomes(
+    outcomes: &[crate::services::deps_service::FixOutcome],
+    candidates: &[crate::services::deps_service::InstallCandidate],
+) {
     for outcome in outcomes {
-        print_fix_outcome(outcome);
+        let manual = candidates
+            .iter()
+            .find(|candidate| candidate.command == outcome.command)
+            .map(|candidate| candidate.plan.display_command());
+        eprintln!("{}", format_fix_outcome(outcome, manual.as_deref()));
     }
+}
+
+/// One-line tally of a `--fix` run, printed before the remaining problems.
+pub(crate) fn format_fix_summary(outcomes: &[crate::services::deps_service::FixOutcome]) -> String {
+    let installed = outcomes
+        .iter()
+        .filter(|outcome| outcome.reason.is_none())
+        .count();
+    let skipped = outcomes
+        .iter()
+        .filter(|outcome| outcome.reason.as_deref() == Some(CONSENT_REQUIRED))
+        .count();
+    let failed = outcomes.len() - installed - skipped;
+    let mut parts = Vec::new();
+    if installed > 0 {
+        parts.push(format!("installed {installed}"));
+    }
+    if failed > 0 {
+        parts.push(format!("failed {failed}"));
+    }
+    if skipped > 0 {
+        parts.push(format!("skipped {skipped} (needs consent)"));
+    }
+    format!("Fix result: {}\n", parts.join(" · "))
 }
 
 /// Installation details without the confirmation prompt.
@@ -564,9 +793,13 @@ pub(crate) fn format_install_offer(
     format!("{}\nInstall? [y/N] ", format_install_details(candidate))
 }
 
-/// Show installation details before an announced install.
-pub(crate) fn print_install_details(candidate: &crate::services::deps_service::InstallCandidate) {
-    eprintln!("{}", format_install_details(candidate));
+/// One-line announcement before an already-consented install runs.
+pub(crate) fn print_install_announce(candidate: &crate::services::deps_service::InstallCandidate) {
+    eprintln!(
+        "  → {}: {}",
+        candidate.command,
+        candidate.plan.display_command()
+    );
 }
 
 /// Ask interactive consent for one installation candidate.
@@ -788,6 +1021,174 @@ mod tests {
                 .any(|r| r.name == "missing" && r.status == "missing on disk")
         );
         assert_eq!(update_report(&result, true).len(), 3);
+    }
+
+    fn doctor_report(
+        skills: Vec<crate::services::deps_service::SkillReport>,
+    ) -> crate::services::deps_service::DoctorReport {
+        crate::services::deps_service::DoctorReport { skills }
+    }
+
+    fn skill_report(
+        name: &str,
+        readiness: crate::core::deps::probe::Readiness,
+        checks: Vec<crate::core::deps::probe::CommandCheck>,
+    ) -> crate::services::deps_service::SkillReport {
+        crate::services::deps_service::SkillReport {
+            name: name.to_string(),
+            readiness,
+            checks,
+            conflicts: Vec::new(),
+            hints: vec![format!("long evidence paragraph for {name}")],
+        }
+    }
+
+    fn check(
+        command: &str,
+        readiness: crate::core::deps::probe::Readiness,
+        declared: bool,
+    ) -> crate::core::deps::probe::CommandCheck {
+        crate::core::deps::probe::CommandCheck {
+            command: command.to_string(),
+            readiness,
+            installed_version: None,
+            constraints: vec![">=2".to_string()],
+            declared,
+        }
+    }
+
+    #[test]
+    fn doctor_human_output_shows_only_declared_problem_with_fix_path() {
+        use crate::core::deps::probe::Readiness;
+        use crate::services::deps_service::SkillReport;
+        let candidate = crate::services::deps_service::InstallCandidate {
+            command: "absent-tool".into(),
+            plan: crate::core::deps::install::InstallPlan {
+                manager: crate::core::deps::install::Manager::Bun,
+                ecosystem: "npm".into(),
+                package: "absent-tool".into(),
+                args: vec!["add".into(), "-g".into(), "absent-tool".into()],
+            },
+            retry_plan: None,
+            declared: true,
+            source: "owner/repo".into(),
+            evidence: "declared".into(),
+        };
+        let report = doctor_report(vec![
+            skill_report("healthy", Readiness::None, Vec::new()),
+            SkillReport {
+                readiness: Readiness::Missing,
+                ..skill_report(
+                    "demo",
+                    Readiness::Missing,
+                    vec![check("absent-tool", Readiness::Missing, true)],
+                )
+            },
+        ]);
+        let out = format_doctor(&report, &[candidate], false);
+        assert!(out.contains("1 problem"), "{out}");
+        assert!(out.contains("demo"), "{out}");
+        assert!(out.contains("missing"), "{out}");
+        assert!(out.contains("bun add -g absent-tool"), "{out}");
+        assert!(out.contains("tome doctor --fix"), "{out}");
+        assert!(!out.contains("healthy"), "{out}");
+        assert!(!out.contains("hints"), "{out}");
+        assert!(!out.contains("evidence paragraph"), "{out}");
+    }
+
+    #[test]
+    fn doctor_human_output_all_ok_is_one_line() {
+        use crate::core::deps::probe::Readiness;
+        let report = doctor_report(vec![
+            skill_report("alpha", Readiness::Ready, Vec::new()),
+            skill_report("beta", Readiness::None, Vec::new()),
+        ]);
+        assert_eq!(format_doctor(&report, &[], false), "✓ All 2 skills OK.\n");
+    }
+
+    #[test]
+    fn doctor_human_output_separates_inferred_problems_without_a_fix_line() {
+        use crate::core::deps::probe::Readiness;
+        let report = doctor_report(vec![skill_report(
+            "demo",
+            Readiness::Missing,
+            vec![check("is", Readiness::Missing, false)],
+        )]);
+        let out = format_doctor(&report, &[], false);
+        assert!(out.contains("~ 1 inferred · 1 skill affected"), "{out}");
+        assert!(!out.contains("0 problems"), "{out}");
+        assert!(out.contains("Inferred"), "{out}");
+        assert!(out.contains("is >=2 missing — affects: demo"), "{out}");
+        assert!(!out.contains("Fix:"), "{out}");
+    }
+
+    #[test]
+    fn doctor_human_output_caps_conflict_sources() {
+        use crate::core::deps::probe::Readiness;
+        use crate::services::deps_service::SkillReport;
+        let sources = (0..5)
+            .map(|index| format!("skill{index} (declared): node >={index}"))
+            .collect::<Vec<_>>();
+        let report = doctor_report(vec![SkillReport {
+            readiness: Readiness::Conflict,
+            conflicts: vec![crate::core::deps::Conflict {
+                command: "node".into(),
+                requirements: sources,
+            }],
+            ..skill_report("demo", Readiness::Conflict, Vec::new())
+        }]);
+        let out = format_doctor(&report, &[], false);
+        assert!(out.contains("1 problem"), "{out}");
+        assert!(out.contains("skill0"), "{out}");
+        assert!(out.contains("skill2"), "{out}");
+        assert!(!out.contains("skill3"), "{out}");
+        assert!(out.contains("(+2 more"), "{out}");
+        assert!(out.contains("align the version ranges"), "{out}");
+    }
+
+    #[test]
+    fn doctor_json_truncates_long_hints() {
+        use crate::core::deps::probe::Readiness;
+        let long = "x".repeat(500);
+        let report = doctor_report(vec![crate::services::deps_service::SkillReport {
+            hints: vec![long],
+            ..skill_report("demo", Readiness::Ready, Vec::new())
+        }]);
+        let json = doctor_json(&report).unwrap();
+        assert!(!json.contains(&"x".repeat(200)), "{json}");
+        assert!(json.contains('…'), "{json}");
+    }
+
+    #[test]
+    fn fix_outcome_failed_carries_manual_fix_and_summary_tally() {
+        use crate::services::deps_service::FixOutcome;
+        let failed = FixOutcome {
+            command: "absent-tool".into(),
+            installed: false,
+            reason: Some("Installation command failed: bun add -g absent-tool".into()),
+        };
+        let line = format_fix_outcome(&failed, Some("bun add -g absent-tool"));
+        assert!(line.contains("failed"), "{line}");
+        assert!(
+            line.contains("Fix: run manually: bun add -g absent-tool"),
+            "{line}"
+        );
+
+        let installed = FixOutcome {
+            command: "other".into(),
+            installed: true,
+            reason: None,
+        };
+        let skipped = FixOutcome {
+            command: "third".into(),
+            installed: false,
+            reason: Some(CONSENT_REQUIRED.into()),
+        };
+        let summary = format_fix_summary(&[installed, failed, skipped]);
+        assert_eq!(
+            summary,
+            "Fix result: installed 1 · failed 1 · skipped 1 (needs consent)\n"
+        );
     }
 
     #[test]

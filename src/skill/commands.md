@@ -53,15 +53,21 @@
 `tome doctor [name] [--fix] [--yes --trust-source owner/repo] [--json]`
 
 - Diagnoses local command and runtime requirements for all installed skills or
-  one named skill. Readiness values: ready, missing, incompatible, conflict,
+  one named skill. Human output is problems-only: healthy skills collapse into
+  one summary line, declared problems are grouped by command with the exact
+  install command as the fix, and inferred problems (guessed from skill text)
+  get a short separate section. `--json` emits the full diagnostics, including
+  hints (truncated). Readiness values: ready, missing, incompatible, conflict,
   unknown, —.
-- `--fix` shows package, manager, source, evidence and exact command, then asks
-  for confirmation per candidate. `--yes` with `--trust-source owner/repo`
-  installs only declared mappings from that source without prompting; inferred
-  mappings always require interactive confirmation and unattended runs never
-  retry a failed manager.
-- `--json` emits machine-readable diagnostics. Exit `0` when clear, `2` for
-  missing, incompatible or conflicting requirements, and `1` on execution errors.
+- `--fix` installs what it can and reports one line per result plus a tally;
+  anything not installed (declined, failed, no known mapping) is listed again
+  afterwards with its manual fix command. Interactive runs show package,
+  manager, source, evidence and exact command, then ask for confirmation per
+  candidate. `--yes` with `--trust-source owner/repo` installs only declared
+  mappings from that source without prompting; inferred mappings always require
+  interactive confirmation and unattended runs never retry a failed manager.
+- Exit `0` when clear, `2` for missing, incompatible or conflicting
+  requirements, and `1` on execution errors.
 
 ## export
 

@@ -1662,6 +1662,42 @@ fn doctor_fix_diagnostics_keep_json_stdout_clean() {
 }
 
 #[test]
+fn doctor_fix_diagnostics_annotates_known_install_command() {
+    let manager_available = ["bun", "npm"].iter().any(|manager| {
+        ProcessCommand::new(manager)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    if !manager_available {
+        return;
+    }
+    let temp = TempDir::new().unwrap();
+    let skills_dir = doctor_fixture(
+        &temp,
+        "demo",
+        "---\nname: demo\ndescription: d\nmetadata:\n  tome.requires: |\n    absent-tool >=2\n  tome.install.absent-tool: npm:absent-tool\n---\n",
+    );
+    let output = Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .env("TERM", "dumb")
+        .args(["doctor", "--fix"])
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Diagnostics only"), "{stderr}");
+    assert!(stdout.contains("absent-tool"), "{stdout}");
+    assert!(stdout.contains("approve here"), "{stdout}");
+    assert!(!stdout.contains("hints:"), "{stdout}");
+}
+
+#[test]
 fn add_no_deps_skips_dependency_analysis() {
     let temp = TempDir::new().unwrap();
     let repo_dir = temp.path().join("repo");
