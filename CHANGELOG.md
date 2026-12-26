@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-26
+
+### Changed
+- `tome doctor` human output is now problems-only instead of a full table with
+  hints for every skill: declared problems are grouped by command with the
+  exact install command as the fix, inferred problems get a short separate
+  section, and healthy skills collapse into one summary line. `tome doctor
+  --fix` installs approved fixes and ends with a one-line tally plus each
+  remaining problem and its manual fix command. `--json` keeps full
+  diagnostics, with hints truncated so evidence snippets cannot flood output.
+
 ## [0.12.0] - 2026-12-15
 
 ### Added
@@ -87,6 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevent repeated key events from toggling selections or confirming dialogs.
 - Support spaces in search queries with Alt-Space.
 
+[0.13.0]: https://github.com/like-a-freedom/tome/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/like-a-freedom/tome/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/like-a-freedom/tome/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/like-a-freedom/tome/compare/v0.10.0...v0.10.1
