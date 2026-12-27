@@ -1126,9 +1126,9 @@ mod tests {
     fn doctor_human_output_caps_conflict_sources() {
         use crate::core::deps::probe::Readiness;
         use crate::services::deps_service::SkillReport;
-        let sources = (0..5)
-            .map(|index| format!("skill{index} (declared): node >={index}"))
-            .collect::<Vec<_>>();
+        let sources = Vec::from_fn(5, |index| {
+            format!("skill{index} (declared): node >={index}")
+        });
         let report = doctor_report(vec![SkillReport {
             readiness: Readiness::Conflict,
             conflicts: vec![crate::core::deps::Conflict {

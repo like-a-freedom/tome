@@ -75,7 +75,7 @@ pub fn requirement_diff(
         result
     }
 
-    let before = old.map(constraints).unwrap_or_default();
+    let before = old.map_or_default(constraints);
     let after = constraints(new);
     let mut changes = Vec::new();
     for command in before

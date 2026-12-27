@@ -34,7 +34,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy (deny warnings)
-        run: cargo clippy --all-targets -- -D warnings
+        run: CARGO_BUILD_WARNINGS=deny cargo clippy --all-targets
 
       - name: Run tests
         run: cargo test --all

@@ -577,6 +577,117 @@ fn test_update_installs_new_skill_added_to_tracked_repo() {
 }
 
 #[test]
+fn test_add_plugin_layout_repo_by_skill_name() {
+    let temp = TempDir::new().unwrap();
+    let repo_dir = temp.path().join("repo");
+    for name in &["alpha", "beta"] {
+        let dir = repo_dir.join("plugins/obsidian/skills").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {name} skill\n---\n"),
+        )
+        .unwrap();
+    }
+    common::init_git_repo(&repo_dir);
+
+    // `@name` selection only applies to owner/repo shorthand, so route the
+    // GitHub URL at the local repo via git's insteadOf (same pattern as the
+    // other @name integration tests).
+    let git_config = temp.path().join("gitconfig");
+    fs::write(
+        &git_config,
+        format!(
+            "[url \"file://{}\"]\n    insteadOf = https://github.com/probe/repo.git\n",
+            repo_dir.display()
+        ),
+    )
+    .unwrap();
+
+    let skills_dir = temp.path().join(".agents/skills");
+    Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .env("GIT_CONFIG_GLOBAL", &git_config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["add", "probe/repo@beta"])
+        .assert()
+        .success();
+
+    assert!(skills_dir.join("beta/SKILL.md").exists());
+    assert!(!skills_dir.join("alpha").exists());
+
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(skills_dir.join(".skills.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        manifest["skills"]["beta"]["path"],
+        "plugins/obsidian/skills/beta"
+    );
+}
+
+#[test]
+fn test_update_adopts_new_skill_in_plugin_layout_repo() {
+    let temp = TempDir::new().unwrap();
+    let repo_dir = temp.path().join("repo");
+    let alpha_dir = repo_dir.join("plugins/obsidian/skills/alpha");
+    fs::create_dir_all(&alpha_dir).unwrap();
+    fs::write(
+        alpha_dir.join("SKILL.md"),
+        "---\nname: alpha\ndescription: first skill\n---\n",
+    )
+    .unwrap();
+    common::init_git_repo(&repo_dir);
+
+    let skills_dir = temp.path().join(".agents/skills");
+    let repo_url = format!("file://{}", repo_dir.display());
+    Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .args(["add", &repo_url])
+        .assert()
+        .success();
+    assert!(skills_dir.join("alpha/SKILL.md").exists());
+
+    let beta_dir = repo_dir.join("plugins/obsidian/skills/beta");
+    fs::create_dir_all(&beta_dir).unwrap();
+    fs::write(
+        beta_dir.join("SKILL.md"),
+        "---\nname: beta\ndescription: new skill\n---\n",
+    )
+    .unwrap();
+    ProcessCommand::new("git")
+        .args(["add", "plugins/obsidian/skills/beta"])
+        .current_dir(&repo_dir)
+        .status()
+        .unwrap();
+    ProcessCommand::new("git")
+        .args(["commit", "-m", "add beta skill"])
+        .current_dir(&repo_dir)
+        .status()
+        .unwrap();
+
+    Command::cargo_bin("tome")
+        .unwrap()
+        .env("SKILLS_DIR", skills_dir.to_str().unwrap())
+        .args(["update", "--verbose"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Updated: beta"));
+
+    assert!(skills_dir.join("beta/SKILL.md").exists());
+    assert!(skills_dir.join("alpha/SKILL.md").exists());
+
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(skills_dir.join(".skills.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        manifest["skills"]["beta"]["path"],
+        "plugins/obsidian/skills/beta"
+    );
+}
+
+#[test]
 fn test_update_does_not_overwrite_untracked_skill_with_same_name() {
     let temp = TempDir::new().unwrap();
     let repo_dir = temp.path().join("repo");

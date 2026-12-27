@@ -228,51 +228,55 @@ mod tests {
     #[test]
     fn test_add_command_parsing() {
         let cli = Cli::parse_from(["tome", "add", "owner/repo"]);
-        assert!(matches!(cli.command, Commands::Add { .. }));
+        std::assert_matches!(cli.command, Commands::Add { .. });
     }
 
     #[test]
     fn test_remove_command_parsing() {
         let cli = Cli::parse_from(["tome", "remove", "skill-name"]);
-        assert!(
-            matches!(cli.command, Commands::Remove { ref name, .. } if name.as_deref() == Some("skill-name"))
+        std::assert_matches!(
+            cli.command,
+            Commands::Remove { ref name, .. } if name.as_deref() == Some("skill-name")
         );
     }
 
     #[test]
     fn test_update_command_parsing() {
         let cli = Cli::parse_from(["tome", "update"]);
-        assert!(matches!(
+        std::assert_matches!(
             cli.command,
             Commands::Update {
                 name: None,
                 verbose: false,
                 ..
             }
-        ));
+        );
     }
 
     #[test]
     fn test_update_verbose_parsing() {
         let cli = Cli::parse_from(["tome", "update", "--verbose"]);
-        assert!(matches!(
+        std::assert_matches!(
             cli.command,
             Commands::Update {
                 name: None,
                 verbose: true,
                 ..
             }
-        ));
+        );
     }
 
     #[test]
     fn test_update_specific_parsing() {
         let cli = Cli::parse_from(["tome", "update", "my-skill"]);
-        assert!(matches!(cli.command,         Commands::Update {
-            name: Some(ref n),
-            verbose: false,
-            ..
-        } if n == "my-skill"));
+        std::assert_matches!(
+            cli.command,
+            Commands::Update {
+                name: Some(ref n),
+                verbose: false,
+                ..
+            } if n == "my-skill"
+        );
     }
 
     #[test]
@@ -287,7 +291,7 @@ mod tests {
     #[test]
     fn test_export_command_parsing() {
         let cli = Cli::parse_from(["tome", "export"]);
-        assert!(matches!(cli.command, Commands::Export { .. }));
+        std::assert_matches!(cli.command, Commands::Export { .. });
     }
 
     #[test]

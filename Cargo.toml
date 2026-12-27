@@ -2,7 +2,7 @@
 name = "tome"
 version = "0.13.0"
 edition = "2024"
-resolver = "3"
+rust-version = "1.101"
 description = "Minimal CLI for managing AI agent skills"
 license = "MIT"
 repository = "https://github.com/like-a-freedom/tome"

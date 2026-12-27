@@ -4,7 +4,7 @@
 //! and the list command's untracked-skill scan. It only collects what is on
 //! disk; policy (name validation, tracking checks) lives with the callers.
 
-use crate::core::dirs::SKIP_DIRS;
+use crate::core::dirs::is_skipped_dir_name;
 use crate::core::spec;
 use anyhow::{Context, Result};
 use std::fs;
@@ -17,7 +17,7 @@ pub struct ScannedSkill {
 }
 
 /// Scan one level of a skills directory: collect the subdirectories that
-/// contain a SKILL.md, skipping dot-directories and SKIP_DIRS entries.
+/// contain a SKILL.md, skipping skipped directory names (is_skipped_dir_name).
 ///
 /// Directories whose SKILL.md has invalid frontmatter are skipped with a
 /// warning on stderr; the parse error is not fatal.
@@ -39,7 +39,7 @@ pub fn scan_skills_dir(skills_dir: &Path) -> Result<Vec<ScannedSkill>> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with('.') || SKIP_DIRS.contains(&name) {
+        if is_skipped_dir_name(name) {
             continue;
         }
 

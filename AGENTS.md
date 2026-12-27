@@ -115,6 +115,7 @@ Key design decisions in `docs/DESIGN.md`, full architecture in `docs/ARCHITECTUR
 - `.agents/skills/` as single source of truth, `.skills.json` manifest
 - `.agents/skills/` bundle support: sparse-checkout fetches nested `.agents/skills/` when present
 - `Skills/` directory support: detects `Skills/<agent>/<skill-name>/SKILL.md` with deduplication across agents
+- Plugin-marketplace support: detects `plugins/<plugin>/skills/<skill-name>/SKILL.md` (and `Plugins/`, inner `Skills/`) with deduplication across plugins, after the bundle directories above
 - Top-level skill directories: detects `skill-name/SKILL.md` at repo root
 - `tome update` uses compact crossterm progress in interactive terminals and stays line-based in non-TTY output
 - `tome export` outputs `tome add` commands for all tracked skills (sorted alphabetically)

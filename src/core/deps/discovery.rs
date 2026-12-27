@@ -158,7 +158,7 @@ fn blocks(body: &str) -> Vec<DiscoveryBlock> {
                 flush(&mut result, &mut current, current_setup);
                 current_setup = setup_section;
             }
-            in_fence = !in_fence;
+            in_fence.toggle();
             continue;
         }
         if in_fence {

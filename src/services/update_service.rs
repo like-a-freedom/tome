@@ -497,7 +497,7 @@ impl UpdateService {
                     continue;
                 }
             };
-            let source_path = match source_path(repo_path, &entry.path) {
+            let source_path = match source_path(repo_path, &entry.path, name) {
                 Ok(path) => path,
                 Err(error) => {
                     record_failure(&mut result, name, format!("invalid skill path: {error}"));
@@ -663,8 +663,7 @@ impl UpdateService {
             let relative_path = skill
                 .path
                 .strip_prefix(context.repo_path)
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|path| path.to_string_lossy().into_owned());
             let version: String = frontmatter.version.to_owned().unwrap_or_default();
             let mut entry = SkillEntry::new(
                 label,
@@ -695,13 +694,18 @@ fn record_failure(result: &mut UpdateResult, name: &str, reason: String) {
     });
 }
 
-fn source_path(clone_dir: &Path, entry_path: &str) -> Result<PathBuf> {
-    let resolve = || {
+fn source_path(clone_dir: &Path, entry_path: &str, skill_name: &str) -> Result<PathBuf> {
+    let resolve = || -> Result<PathBuf> {
         if !entry_path.is_empty() {
-            crate::fs::resolve_path_within(clone_dir, entry_path)
-        } else {
-            repo_detect::sole_skill_dir(clone_dir)
+            return crate::fs::resolve_path_within(clone_dir, entry_path);
         }
+        // Legacy entries recorded without a path: on a multi-skill repo
+        // sole_skill_dir falls back to the repo root, which would make the
+        // skill look deleted upstream. Resolve by name instead.
+        if let Some(dir) = repo_detect::skill_dir_named(clone_dir, skill_name)? {
+            return Ok(dir);
+        }
+        repo_detect::sole_skill_dir(clone_dir)
     };
     let candidate = resolve()?;
     if !fs::skill_path_exists(&candidate.join("SKILL.md"))? {
@@ -1450,5 +1454,43 @@ mod tests {
             );
             assert!(!skills.join("renamed").exists());
         }
+    }
+
+    #[test]
+    fn test_source_path_resolves_legacy_empty_path_by_name() {
+        // Legacy manifest entries recorded without a path: on a multi-skill
+        // plugin-layout repo the source must resolve by skill name, not via
+        // sole_skill_dir's repo-root fallback (which reads as "deleted").
+        let temp = TempDir::new().unwrap();
+        for name in &["skill-a", "skill-b"] {
+            let dir = temp.path().join("plugins/obsidian/skills").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: test\n---\n"),
+            )
+            .unwrap();
+        }
+        testutil::init_git_repo(temp.path());
+
+        let resolved = source_path(temp.path(), "", "skill-b").unwrap();
+        assert!(
+            resolved.ends_with("plugins/obsidian/skills/skill-b"),
+            "{:?}",
+            resolved
+        );
+
+        // A recorded path still wins over name resolution.
+        let resolved =
+            source_path(temp.path(), "plugins/obsidian/skills/skill-a", "skill-b").unwrap();
+        assert!(
+            resolved.ends_with("plugins/obsidian/skills/skill-a"),
+            "{:?}",
+            resolved
+        );
+
+        // An unknown name keeps the sole_skill_dir fallback (repo root here).
+        let resolved = source_path(temp.path(), "", "missing").unwrap();
+        assert_eq!(resolved, temp.path().canonicalize().unwrap());
     }
 }

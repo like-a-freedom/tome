@@ -149,7 +149,7 @@ impl Manifest {
         let content = serde_json::to_string_pretty(self).context("Failed to serialize manifest")?;
         let parent = path
             .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
+            .filter(|parent| !parent.is_empty())
             .unwrap_or(Path::new("."));
         let mut staged =
             tempfile::NamedTempFile::new_in(parent).context("Failed to stage manifest")?;

@@ -475,7 +475,7 @@ mod tests {
             format_elapsed(std::time::Duration::from_millis(59_960)),
             "59.9s"
         );
-        assert_eq!(format_elapsed(std::time::Duration::from_secs(60)), "1m 0s");
+        assert_eq!(format_elapsed(std::time::Duration::from_mins(1)), "1m 0s");
     }
 
     #[test]

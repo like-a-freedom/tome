@@ -19,8 +19,7 @@ fn curl_available() -> bool {
     Command::new("curl")
         .arg("--version")
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .is_ok_and(|o| o.status.success())
 }
 
 pub fn download_skill_file(url: &str) -> Result<DownloadedSkill> {
@@ -52,7 +51,7 @@ pub fn download_skill_file(url: &str) -> Result<DownloadedSkill> {
         anyhow::bail!("Downloaded file is empty: {}", url);
     }
 
-    std::str::from_utf8(&content)
+    str::from_utf8(&content)
         .with_context(|| format!("Downloaded file is not valid UTF-8: {}", url))?;
 
     let temp_dir =
@@ -104,8 +103,7 @@ impl ResolvedSkill {
             String::new()
         } else {
             repo_path
-                .strip_prefix(temp_root)
-                .unwrap_or(&repo_path)
+                .trim_prefix(temp_root)
                 .to_string_lossy()
                 .into_owned()
         };
@@ -147,8 +145,7 @@ fn format_version_tag(frontmatter: &SkillFrontmatter) -> String {
         .version
         .as_deref()
         .filter(|v| !v.is_empty())
-        .map(|v| format!(" v{}", v))
-        .unwrap_or_default()
+        .map_or_default(|v| format!(" v{}", v))
 }
 
 /// Install resolved skills: copy files, create manifest entries, save.

@@ -57,7 +57,7 @@ maps them to types, storage and services in the current implementation.
 
 ## Operations
 
-**Sparse Clone** — A git clone that checks out only skill-relevant directories (`skills/`, `Skills/`, `.claude/skills/`, `.agents/skills/`) plus sibling directories, reducing download size.
+**Sparse Clone** — A git clone that checks out only skill-relevant directories (`skills/`, `Skills/`, `.claude/skills/`, `.agents/skills/`, `plugins/<plugin>/skills/`) plus sibling directories, reducing download size.
 
 **Stale Entry** — A manifest entry whose skill directory no longer exists on disk. Listing preserves the entry. Update can restore the skill or reconcile an upstream deletion.
 
@@ -71,9 +71,9 @@ maps them to types, storage and services in the current implementation.
 
 **Skills Directory** — The local directory where skills are installed (default: `~/.agents/skills/`). Configurable via `--dir` or `SKILLS_DIR` env var.
 
-**SKILL_SUBDIRS** — The set of directory names within a repository that may contain skills: `["skills", "Skills", ".claude/skills", ".agents/skills"]`.
+**SKILL_SUBDIRS** — The set of directory names within a repository that may contain skills: `["skills", "Skills", ".claude/skills", ".agents/skills"]`. After those, plugin-marketplace layouts are scanned: `plugins/<plugin>/skills/` (or `Skills/`) for every plugin directory (`PLUGIN_PARENT_DIRS = ["plugins", "Plugins"]`, `PLUGIN_SKILLS_DIRS = ["skills", "Skills"]`), merged across plugins with name deduplication. The first *populated* bundle wins on both resolvers (fs scan and git-tree scan).
 
-**SKIP_DIRS** — Directories to skip when scanning for skills and collecting sparse-checkout paths (defined in `src/core/dirs.rs`): `.git`, `.github`, `.claude-plugin`, `.cursor`, `.agents`, `node_modules`, `target`, `dist`, `build`, `__pycache__`, `.claude`, `.gemini`, `.opencode`, `.codex`, `.windsurf`.
+**SKIP_DIRS** — Directories to skip when scanning for skills and collecting sparse-checkout paths (defined in `src/core/dirs.rs`; any dot-directory is also skipped, via the shared `is_skipped_dir_name` predicate): `.git`, `.github`, `.claude-plugin`, `.cursor`, `.agents`, `node_modules`, `target`, `dist`, `build`, `__pycache__`, `.claude`, `.gemini`, `.opencode`, `.codex`, `.windsurf`.
 
 ## Services
 

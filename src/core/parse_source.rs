@@ -27,10 +27,8 @@ pub fn github_url(owner: &str, repo: &str) -> String {
 }
 
 pub fn repo_label(url: &str) -> &str {
-    let without_prefix = url.strip_prefix(GITHUB_URL_PREFIX).unwrap_or(url);
-    without_prefix
-        .strip_suffix(".git")
-        .unwrap_or(without_prefix)
+    let without_prefix = url.trim_prefix(GITHUB_URL_PREFIX);
+    without_prefix.trim_suffix(".git")
 }
 
 /// Resolved source: either a raw URL or an owner/repo pair.

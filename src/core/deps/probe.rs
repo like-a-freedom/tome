@@ -127,8 +127,7 @@ pub struct Prober {
 impl Prober {
     pub fn new() -> Self {
         let paths = std::env::var_os("PATH")
-            .map(|value| std::env::split_paths(&value).collect())
-            .unwrap_or_default();
+            .map_or_default(|value| std::env::split_paths(&value).collect());
         Self {
             paths,
             cache: HashMap::new(),

@@ -432,9 +432,8 @@ mod tests {
         let manifest_path = skills_dir.join(".skills.json");
         let service = SkillService::with_manifest_path(skills_dir, manifest_path);
 
-        let error = match service.install("not-a-source", None, false, true, None) {
-            Ok(_) => panic!("invalid source should fail"),
-            Err(error) => error,
+        let Err(error) = service.install("not-a-source", None, false, true, None) else {
+            panic!("invalid source should fail");
         };
 
         assert!(error.to_string().contains("owner/repo"));
@@ -759,7 +758,7 @@ mod tests {
 
     #[test]
     fn test_build_select_items_large_preselects_none() {
-        let skills: Vec<_> = (0..25).map(|i| fake_skill(&format!("s{i}"))).collect();
+        let skills = Vec::from_fn(25, |i| fake_skill(&format!("s{i}")));
         let items = super::build_select_items(&skills);
         assert_eq!(items.len(), 25);
         assert!(items.iter().all(|i| !i.selected));

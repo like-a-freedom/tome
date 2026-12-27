@@ -64,10 +64,10 @@ tome/
 │   │   │   ├── install.rs      # manager preference, install plans and consent
 │   │   │   ├── probe.rs        # PATH lookup, version probes and readiness
 │   │   │   └── version.rs      # numeric versions and constraint operators
-│   │   ├── dirs.rs             # shared scan constants and no-skill message
+│   │   ├── dirs.rs             # shared scan constants, skip predicate, no-skill message
 │   │   ├── git.rs              # Git clone, sparse checkout, and metadata
 │   │   ├── git/
-│   │   │   └── git_sparse.rs   # nested `.agents/skills/` sparse-checkout fetcher
+│   │   │   └── git_sparse.rs   # sparse-checkout fetcher for bundle/plugin skill paths
 │   │   ├── install.rs          # resolved skills, copy, manifest updates
 │   │   ├── manifest.rs         # .skills.json persistence and lookup
 │   │   ├── parse_source.rs     # source parsing and labels

@@ -25,8 +25,9 @@ Git configuration and avoids linking a second Git implementation. Direct
 Markdown file URLs use curl and have no Git history.
 
 Include a root `SKILL.md` when present. Use the first populated bundle among
-`skills/`, `Skills/`, `.claude/skills/` and `.agents/skills/`. Fall back to top-level
-skill directories only when no bundle is populated.
+`skills/`, `Skills/`, `.claude/skills/` and `.agents/skills/`. Fall back to
+plugin-marketplace layouts (`plugins/<plugin>/skills/`, merged across plugins),
+then to top-level skill directories only when no bundle is populated.
 Support `Skills/<agent>/<skill>/SKILL.md` with deduplication across agents.
 The [repository resolver](adr/ADR-0007-repo-geometry-resolver.md)
 keeps discovery consistent across installation and updates. Sparse checkout

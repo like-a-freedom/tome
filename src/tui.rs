@@ -921,7 +921,7 @@ fn handle_key<T: Entry>(
             None
         }
         KeyCode::Tab if matches!(state.mode, ListMode::Select | ListMode::Manage) => {
-            state.selected_only = !state.selected_only;
+            state.selected_only.toggle();
             state.refilter(items);
             None
         }
@@ -1382,7 +1382,7 @@ mod tests {
                 display_width(pre)
             })
             .collect();
-        for pair in sep_pos.windows(2) {
+        for pair in sep_pos.array_windows::<2>() {
             assert_eq!(
                 pair[0], pair[1],
                 "Misaligned separator: '{}' vs '{}'",
@@ -1549,13 +1549,11 @@ mod tests {
 
     #[test]
     fn test_buffer_only_one_focused_reverse_row() {
-        let items: Vec<SelectItem> = (0..10)
-            .map(|i| SelectItem {
-                name: format!("skill-{}", i),
-                description: format!("desc {}", i),
-                selected: true,
-            })
-            .collect();
+        let items: Vec<SelectItem> = Vec::from_fn(10, |i| SelectItem {
+            name: format!("skill-{}", i),
+            description: format!("desc {}", i),
+            selected: true,
+        });
         let buf = render_at(&items, 5);
 
         assert_eq!(
@@ -1846,7 +1844,7 @@ mod tests {
         let mut items = two_items();
         let mut state = TuiState::new(items.len(), 10);
         let result = handle_key(key(KeyCode::Enter), &mut items, &mut state);
-        assert!(matches!(result, Some(Ok(()))));
+        std::assert_matches!(result, Some(Ok(())));
     }
 
     #[test]
@@ -2028,9 +2026,8 @@ mod tests {
 
     #[test]
     fn test_buffer_shows_viewport_window_with_indicators() {
-        let items: Vec<SelectItem> = (0..10)
-            .map(|i| make_item(&format!("skill-{i:02}"), "desc"))
-            .collect();
+        let items: Vec<SelectItem> =
+            Vec::from_fn(10, |i| make_item(&format!("skill-{i:02}"), "desc"));
         let mut state = TuiState::new(items.len(), 4);
         state.cursor = 5;
         state.offset = 3;
@@ -2356,10 +2353,10 @@ mod tests {
         assert!(state.selected_only);
         assert!(items[1].selected);
         assert!(!items[0].selected);
-        assert!(matches!(
+        std::assert_matches!(
             handle_key(key(KeyCode::Enter), &mut items, &mut state),
             Some(Ok(()))
-        ));
+        );
     }
 
     #[test]
@@ -2384,10 +2381,10 @@ mod tests {
         assert!(!items[0].selected);
         assert!(!items[2].selected);
         assert_eq!(state.filter.query, "qdrant");
-        assert!(matches!(
+        std::assert_matches!(
             handle_key(key(KeyCode::Enter), &mut items, &mut state),
             Some(Ok(()))
-        ));
+        );
     }
 
     #[test]
@@ -2397,10 +2394,10 @@ mod tests {
         for c in "/qdrant".chars() {
             handle_key(key(KeyCode::Char(c)), &mut items, &mut state);
         }
-        assert!(matches!(
+        std::assert_matches!(
             handle_key(key(KeyCode::Enter), &mut items, &mut state),
             Some(Ok(()))
-        ));
+        );
         assert!(items[1].selected);
         assert!(!items[0].selected);
         assert!(!items[2].selected);
@@ -2414,10 +2411,10 @@ mod tests {
         for c in "/qdrant".chars() {
             handle_key(key(KeyCode::Char(c)), &mut items, &mut state);
         }
-        assert!(matches!(
+        std::assert_matches!(
             handle_key(key(KeyCode::Enter), &mut items, &mut state),
             Some(Ok(()))
-        ));
+        );
         assert!(items[0].selected);
         assert!(!items[1].selected);
     }
@@ -2439,10 +2436,10 @@ mod tests {
         let mut state = TuiState::new(items.len(), 10);
         state.mode = ListMode::Review;
         handle_key(key(KeyCode::Char('/')), &mut items, &mut state);
-        assert!(matches!(
+        std::assert_matches!(
             handle_key(key(KeyCode::Enter), &mut items, &mut state),
             Some(Err(_))
-        ));
+        );
         assert!(items.iter().all(|item| !item.selected));
     }
 
@@ -2451,10 +2448,10 @@ mod tests {
         let mut items = two_items();
         let mut state = TuiState::new(items.len(), 10);
         state.filter.focused = true;
-        assert!(matches!(
+        std::assert_matches!(
             handle_key(key_ctrl('c'), &mut items, &mut state),
             Some(Err(_))
-        ));
+        );
     }
 
     #[test]
@@ -2470,9 +2467,7 @@ mod tests {
 
     #[test]
     fn scalable_tab_reviews_selection_without_losing_hidden_choices() {
-        let mut items: Vec<_> = (0..1000)
-            .map(|i| make_item(&format!("skill-{i:04}"), "description"))
-            .collect();
+        let mut items = Vec::from_fn(1000, |i| make_item(&format!("skill-{i:04}"), "description"));
         items[990].selected = true;
         items[2].selected = true;
         let mut state = TuiState::new(items.len(), 10);
@@ -2510,9 +2505,9 @@ mod tests {
 
     #[test]
     fn scalable_renderer_fits_height_and_sanitizes_metadata() {
-        let items: Vec<_> = (0..1000)
-            .map(|i| make_item(&format!("skill-{i}"), "bad\nline\r\t\x1b[31mtext"))
-            .collect();
+        let items = Vec::from_fn(1000, |i| {
+            make_item(&format!("skill-{i}"), "bad\nline\r\t\x1b[31mtext")
+        });
         let state = TuiState::new(items.len(), view_height(24));
         let frame = build_render_buffer(&items, &state, 40);
         assert!(!frame.contains("bad\nline"));
@@ -2577,33 +2572,31 @@ mod tests {
                 vec![false, true]
             );
             if mode == ListMode::Review {
-                assert!(matches!(
+                std::assert_matches!(
                     handle_key(key(KeyCode::Enter), &mut items, &mut state),
                     Some(Err(_))
-                ));
+                );
                 state.filter.focused = true;
                 assert!(handle_key(key(KeyCode::Char('y')), &mut items, &mut state).is_none());
                 state.filter.focused = false;
-                assert!(matches!(
+                std::assert_matches!(
                     handle_key(key(KeyCode::Char('y')), &mut items, &mut state),
                     Some(Ok(()))
-                ));
+                );
             }
         }
     }
 
     #[test]
     fn scalable_frames_fit_resized_terminals() {
-        let mut items: Vec<_> = (0..1000)
-            .map(|i| ListItem {
-                name: format!("скилл-{i}-{}", "界".repeat(30)),
-                source: "owner/very-long-repo".into(),
-                version: "1.0.0".into(),
-                status: "tracked".into(),
-                description: "long description ".repeat(50),
-                ..ListItem::default()
-            })
-            .collect();
+        let mut items = Vec::from_fn(1000, |i| ListItem {
+            name: format!("скилл-{i}-{}", "界".repeat(30)),
+            source: "owner/very-long-repo".into(),
+            version: "1.0.0".into(),
+            status: "tracked".into(),
+            description: "long description ".repeat(50),
+            ..ListItem::default()
+        });
         let mut state = TuiState::new(1000, 10);
         for (cols, rows) in [(120, 40), (80, 24), (40, 12), (8, 3)] {
             state.resize(cols, rows);
@@ -2616,10 +2609,10 @@ mod tests {
             }
             if cols == 8 {
                 assert!(handle_key(key(KeyCode::Char('y')), &mut items, &mut state).is_none());
-                assert!(matches!(
+                std::assert_matches!(
                     handle_key(key_ctrl('c'), &mut items, &mut state),
                     Some(Err(_))
-                ));
+                );
             }
         }
     }
@@ -2641,13 +2634,11 @@ mod tests {
 
     #[test]
     fn scalable_narrow_summary_keeps_hidden_selection_count() {
-        let items: Vec<_> = (0..1000)
-            .map(|i| ListItem {
-                name: format!("skill-{i:04}"),
-                selected: i < 2,
-                ..ListItem::default()
-            })
-            .collect();
+        let items = Vec::from_fn(1000, |i| ListItem {
+            name: format!("skill-{i:04}"),
+            selected: i < 2,
+            ..ListItem::default()
+        });
         let mut state = TuiState::new(1000, 2);
         state.resize(40, 12);
         state.filter.query = "skill-0000".into();
@@ -2775,7 +2766,7 @@ mod tests {
         state.filter.query = "a".into();
         state.refilter(&items);
         let result = handle_key(key(KeyCode::Char('x')), &mut items, &mut state);
-        assert!(matches!(result, Some(Ok(()))));
+        std::assert_matches!(result, Some(Ok(())));
         assert!(state.remove);
         assert!(items[1].selected);
     }
@@ -2786,7 +2777,7 @@ mod tests {
         let mut state = manage_state(items.len());
         state.cursor = 1;
         let result = handle_key(key(KeyCode::Delete), &mut items, &mut state);
-        assert!(matches!(result, Some(Ok(()))));
+        std::assert_matches!(result, Some(Ok(())));
         assert!(state.remove);
         assert!(!items[0].selected);
         assert!(items[1].selected);
@@ -2806,10 +2797,10 @@ mod tests {
     fn manage_enter_closes_without_removal() {
         let mut items = vec![manage_item("a", true)];
         let mut state = manage_state(items.len());
-        assert!(matches!(
+        std::assert_matches!(
             handle_key(key(KeyCode::Enter), &mut items, &mut state),
             Some(Ok(()))
-        ));
+        );
         assert!(!state.remove);
     }
 
@@ -3068,7 +3059,7 @@ mod tests {
         let mut state = manage_state(items.len());
         state.cursor = 1;
         let result = handle_key(key(KeyCode::Char('i')), &mut items, &mut state);
-        assert!(matches!(result, Some(Ok(()))));
+        std::assert_matches!(result, Some(Ok(())));
         assert_eq!(
             exit_outcome(Ok(()), &state),
             ListOutcome::InstallDependencies

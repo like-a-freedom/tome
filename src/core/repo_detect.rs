@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::dirs::{NO_SKILL_FOUND_MSG, SKILL_SUBDIRS, SKIP_DIRS};
+use super::dirs::{
+    NO_SKILL_FOUND_MSG, PLUGIN_PARENT_DIRS, PLUGIN_SKILLS_DIRS, SKILL_SUBDIRS, is_skipped_dir_name,
+};
 
 /// Classification of a cloned repository's skill layout.
 /// The rich per-skill data (names, paths, descriptions) lives in
@@ -70,9 +72,10 @@ pub(crate) fn detect_repo_type(repo_path: &Path) -> Result<RepoType> {
     }
 }
 
-/// Return all skills in the repository, root SKILL.md first, then the first
-/// populated skills subdirectory, then top-level skill directories.
-pub fn resolve_skills(repo_path: &Path) -> Result<Vec<SkillInfo>> {
+/// Collect all skills in the repository, root SKILL.md first, then the first
+/// populated skills subdirectory, then top-level skill directories. An empty
+/// result is not an error here; `resolve_skills` decides that.
+fn collect_skills(repo_path: &Path) -> Result<Vec<SkillInfo>> {
     let root_skill = read_root_skill(repo_path)?;
 
     let nested = if let Some(skills) = find_skills_subdir(repo_path)? {
@@ -86,6 +89,14 @@ pub fn resolve_skills(repo_path: &Path) -> Result<Vec<SkillInfo>> {
         skills.push(root);
     }
     skills.extend(nested);
+
+    Ok(skills)
+}
+
+/// Return all skills in the repository, root SKILL.md first, then the first
+/// populated skills subdirectory, then top-level skill directories.
+pub fn resolve_skills(repo_path: &Path) -> Result<Vec<SkillInfo>> {
+    let skills = collect_skills(repo_path)?;
 
     if skills.is_empty() {
         bail!(NO_SKILL_FOUND_MSG)
@@ -106,6 +117,17 @@ pub fn sole_skill_dir(repo_path: &Path) -> Result<PathBuf> {
     crate::fs::path_within(repo_path, &candidate)
 }
 
+/// Return the containment-checked directory of the skill named `name`, or
+/// `None` when the repository has no such skill (or no skills at all). Real
+/// failures (I/O, frontmatter parse) propagate as errors.
+pub fn skill_dir_named(repo_path: &Path, name: &str) -> Result<Option<PathBuf>> {
+    let skills = collect_skills(repo_path)?;
+    match skills.into_iter().find(|s| s.name == name) {
+        Some(skill) => Ok(Some(crate::fs::path_within(repo_path, &skill.path)?)),
+        None => Ok(None),
+    }
+}
+
 fn find_top_level_skills(repo_path: &Path) -> Result<Vec<SkillInfo>> {
     let mut skills = Vec::new();
 
@@ -118,7 +140,7 @@ fn find_top_level_skills(repo_path: &Path) -> Result<Vec<SkillInfo>> {
         }
 
         if let Some(name) = path.file_name().and_then(|n| n.to_str())
-            && (SKIP_DIRS.contains(&name) || name.starts_with('.'))
+            && is_skipped_dir_name(name)
         {
             continue;
         }
@@ -142,9 +164,13 @@ fn find_top_level_skills(repo_path: &Path) -> Result<Vec<SkillInfo>> {
     Ok(skills)
 }
 
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+}
+
 fn find_skills_in_subdir(repo_path: &Path, subdir: &str) -> Result<Option<Vec<SkillInfo>>> {
     let dir = repo_path.join(subdir);
-    if !fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.file_type().is_dir()) {
+    if !is_real_dir(&dir) {
         return Ok(None);
     }
     let mut seen = HashSet::new();
@@ -156,14 +182,58 @@ fn find_skills_in_subdir(repo_path: &Path, subdir: &str) -> Result<Option<Vec<Sk
     }
 }
 
-/// The first populated SKILL_SUBDIRS entry, preserving priority order.
+/// Skills from every `plugins/<plugin>/skills/` (or `Skills/`) directory
+/// (plugin-marketplace layout), merged with deduplication by skill name across
+/// plugins. Returns the skills of the first PLUGIN_PARENT_DIRS entry that
+/// yields any.
+fn find_plugin_skills(repo_path: &Path) -> Result<Option<Vec<SkillInfo>>> {
+    for parent_name in PLUGIN_PARENT_DIRS {
+        let parent = repo_path.join(parent_name);
+        if !is_real_dir(&parent) {
+            continue;
+        }
+        let mut plugin_dirs: Vec<PathBuf> = Vec::new();
+        for entry in fs::read_dir(&parent)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && is_skipped_dir_name(name)
+            {
+                continue;
+            }
+            plugin_dirs.push(path);
+        }
+        plugin_dirs.sort();
+
+        let mut seen = HashSet::new();
+        let mut skills = Vec::new();
+        for plugin_dir in &plugin_dirs {
+            for variant in PLUGIN_SKILLS_DIRS {
+                let skills_dir = plugin_dir.join(variant);
+                if is_real_dir(&skills_dir) {
+                    skills.extend(find_skills_in_dir(&skills_dir, &mut seen)?);
+                }
+            }
+        }
+        if !skills.is_empty() {
+            return Ok(Some(skills));
+        }
+    }
+    Ok(None)
+}
+
+/// The first populated SKILL_SUBDIRS entry, preserving priority order;
+/// plugin-marketplace skills (`plugins/<plugin>/skills/`) are the fallback.
 fn find_skills_subdir(repo_path: &Path) -> Result<Option<Vec<SkillInfo>>> {
     for subdir in SKILL_SUBDIRS {
         if let Some(skills) = find_skills_in_subdir(repo_path, subdir)? {
             return Ok(Some(skills));
         }
     }
-    Ok(None)
+    find_plugin_skills(repo_path)
 }
 
 fn find_skills_in_dir(dir: &Path, seen: &mut HashSet<String>) -> Result<Vec<SkillInfo>> {
@@ -178,7 +248,7 @@ fn find_skills_in_dir(dir: &Path, seen: &mut HashSet<String>) -> Result<Vec<Skil
         }
 
         if let Some(name) = path.file_name().and_then(|n| n.to_str())
-            && (SKIP_DIRS.contains(&name) || name.starts_with('.'))
+            && is_skipped_dir_name(name)
         {
             continue;
         }
@@ -225,7 +295,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         make_skill_md(temp.path(), "test", "A test skill");
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::SingleSkillAtRoot));
+        std::assert_matches!(repo_type, RepoType::SingleSkillAtRoot);
     }
 
     #[test]
@@ -235,7 +305,7 @@ mod tests {
         fs::create_dir_all(&skill_dir).unwrap();
         make_skill_md(&skill_dir, "my-skill", "A test skill");
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::SingleSkillInDir { .. }));
+        std::assert_matches!(repo_type, RepoType::SingleSkillInDir { .. });
     }
 
     #[test]
@@ -248,7 +318,7 @@ mod tests {
             make_skill_md(&dir, name, "Test");
         }
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::MultiSkill));
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
     }
 
     #[test]
@@ -349,7 +419,7 @@ mod tests {
         fs::create_dir_all(&skill_b).unwrap();
         make_skill_md(&skill_b, "skill-b", "Skill B");
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::MultiSkill));
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
     }
 
     #[test]
@@ -359,7 +429,7 @@ mod tests {
         fs::create_dir_all(&skill_dir).unwrap();
         make_skill_md(&skill_dir, "my-skill", "A test skill");
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::SingleSkillInDir { .. }));
+        std::assert_matches!(repo_type, RepoType::SingleSkillInDir { .. });
     }
 
     #[test]
@@ -372,7 +442,7 @@ mod tests {
             make_skill_md(&dir, name, "Test");
         }
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::MultiSkill));
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
     }
 
     #[test]
@@ -404,7 +474,7 @@ mod tests {
             make_skill_md(&dir, name, "Test");
         }
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::MultiSkill));
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
     }
 
     #[test]
@@ -436,6 +506,148 @@ mod tests {
     }
 
     #[test]
+    fn test_detect_multi_skill_in_plugin_skills() {
+        // Plugin-marketplace layout (e.g. obsidianmd/obsidian-skills):
+        // plugins/<plugin>/skills/<skill>/SKILL.md
+        let temp = TempDir::new().unwrap();
+        let skills_dir = temp.path().join("plugins/obsidian/skills");
+        for name in &["obsidian-markdown", "defuddle"] {
+            let dir = skills_dir.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            make_skill_md(&dir, name, "Test");
+        }
+        let repo_type = detect_repo_type(temp.path()).unwrap();
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
+
+        let skills = resolve_skills(temp.path()).unwrap();
+        assert_eq!(skills.len(), 2);
+        let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"obsidian-markdown"));
+        assert!(names.contains(&"defuddle"));
+        for skill in &skills {
+            assert!(skill.path.starts_with(&skills_dir), "{:?}", skill.path);
+        }
+    }
+
+    #[test]
+    fn test_detect_single_skill_in_plugin_skills() {
+        let temp = TempDir::new().unwrap();
+        let skill_dir = temp.path().join("plugins/obsidian/skills/only-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        make_skill_md(&skill_dir, "only-skill", "A test skill");
+        let repo_type = detect_repo_type(temp.path()).unwrap();
+        match repo_type {
+            RepoType::SingleSkillInDir { path } => {
+                assert_eq!(path, skill_dir);
+            }
+            other => panic!("Expected SingleSkillInDir, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_resolve_skills_merges_multiple_plugin_dirs() {
+        let temp = TempDir::new().unwrap();
+        for (plugin, name) in &[("plugin-a", "skill-a"), ("plugin-b", "skill-b")] {
+            let dir = temp
+                .path()
+                .join("plugins")
+                .join(plugin)
+                .join("skills")
+                .join(name);
+            fs::create_dir_all(&dir).unwrap();
+            make_skill_md(&dir, name, "Test");
+        }
+        // A plugin directory without a skills/ subdirectory contributes nothing.
+        let no_skills = temp.path().join("plugins/plugin-c");
+        fs::create_dir_all(&no_skills).unwrap();
+        fs::write(no_skills.join("plugin.json"), "{}").unwrap();
+
+        let skills = resolve_skills(temp.path()).unwrap();
+        let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"skill-a"));
+        assert!(names.contains(&"skill-b"));
+    }
+
+    #[test]
+    fn test_detect_prefers_skills_over_plugin_skills() {
+        let temp = TempDir::new().unwrap();
+        let skill_dir = temp.path().join("skills/preferred");
+        fs::create_dir_all(&skill_dir).unwrap();
+        make_skill_md(&skill_dir, "preferred", "Should be this one");
+        let plugin_dir = temp.path().join("plugins/obsidian/skills/other");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        make_skill_md(&plugin_dir, "other", "Should not be picked");
+        let skills = resolve_skills(temp.path()).unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "preferred");
+    }
+
+    #[test]
+    fn test_detect_plugin_dir_without_skills_errors() {
+        let temp = TempDir::new().unwrap();
+        let plugin_dir = temp.path().join("plugins/obsidian");
+        fs::create_dir_all(plugin_dir.join("assets")).unwrap();
+        fs::write(plugin_dir.join("plugin.json"), "{}").unwrap();
+        fs::create_dir_all(plugin_dir.join("skills")).unwrap();
+        let result = detect_repo_type(temp.path());
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_detection_rejects_symlinked_plugin_directory() {
+        let temp = TempDir::new().unwrap();
+        let outside_temp = TempDir::new().unwrap();
+        // The skill sits where a followed symlink would resolve it:
+        // plugins/escape -> outside, so detection would read
+        // outside/skills/escape/SKILL.md if it followed the link.
+        let outside_skill = outside_temp.path().join("outside/skills/escape");
+        fs::create_dir_all(&outside_skill).unwrap();
+        make_skill_md(&outside_skill, "escape", "outside");
+        let plugins_dir = temp.path().join("plugins");
+        fs::create_dir_all(&plugins_dir).unwrap();
+        std::os::unix::fs::symlink(
+            outside_temp.path().join("outside"),
+            plugins_dir.join("escape"),
+        )
+        .unwrap();
+
+        assert!(detect_repo_type(temp.path()).is_err());
+    }
+
+    #[test]
+    fn test_detect_multi_skill_in_capital_plugins_parent() {
+        let temp = TempDir::new().unwrap();
+        let skills_dir = temp.path().join("Plugins/obsidian/skills");
+        for name in &["skill-a", "skill-b"] {
+            let dir = skills_dir.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            make_skill_md(&dir, name, "Test");
+        }
+        let repo_type = detect_repo_type(temp.path()).unwrap();
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
+    }
+
+    #[test]
+    fn test_detect_single_skill_in_plugin_capital_skills_dir() {
+        let temp = TempDir::new().unwrap();
+        let skill_dir = temp.path().join("plugins/obsidian/Skills/my-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        make_skill_md(&skill_dir, "my-skill", "A test skill");
+        let repo_type = detect_repo_type(temp.path()).unwrap();
+        match repo_type {
+            RepoType::SingleSkillInDir { path } => {
+                // `Skills` vs `skills` may alias on case-insensitive
+                // filesystems, so compare the trailing skill directory only.
+                assert!(path.ends_with("my-skill"), "{:?}", path);
+                assert!(path.join("SKILL.md").exists());
+            }
+            other => panic!("Expected SingleSkillInDir, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn test_detect_single_skill_nested_category() {
         let temp = TempDir::new().unwrap();
         let skills_dir = temp.path().join("skills");
@@ -462,7 +674,7 @@ mod tests {
         fs::create_dir_all(&skill_b).unwrap();
         make_skill_md(&skill_b, "skill-b", "Skill B");
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::MultiSkill));
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
     }
 
     #[test]
@@ -478,7 +690,7 @@ mod tests {
             make_skill_md(&dir, name, &format!("Skill {name}"));
         }
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::MultiSkill));
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
     }
 
     #[test]
@@ -506,7 +718,7 @@ mod tests {
             make_skill_md(&dir, name, "Test");
         }
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::MultiSkill));
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
     }
 
     #[test]
@@ -517,7 +729,7 @@ mod tests {
         fs::create_dir_all(&skill_a).unwrap();
         make_skill_md(&skill_a, "skill-a", "Skill A");
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::MultiSkill));
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
     }
 
     #[test]
@@ -530,7 +742,7 @@ mod tests {
         fs::create_dir_all(&codex_skill).unwrap();
         make_skill_md(&codex_skill, "nmt-diagnose", "Diagnose skill");
         let repo_type = detect_repo_type(temp.path()).unwrap();
-        assert!(matches!(repo_type, RepoType::MultiSkill));
+        std::assert_matches!(repo_type, RepoType::MultiSkill);
     }
 
     #[test]
@@ -630,6 +842,44 @@ mod tests {
             sole_skill_dir(temp.path()).unwrap(),
             skill_dir.canonicalize().unwrap()
         );
+    }
+
+    #[test]
+    fn test_skill_dir_named_resolves_by_name() {
+        let temp = TempDir::new().unwrap();
+        for name in &["skill-a", "skill-b"] {
+            let dir = temp.path().join("plugins/obsidian/skills").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            make_skill_md(&dir, name, "Test");
+        }
+
+        let found = skill_dir_named(temp.path(), "skill-b").unwrap();
+        assert!(
+            found
+                .as_ref()
+                .is_some_and(|p| p.ends_with("plugins/obsidian/skills/skill-b")),
+            "{:?}",
+            found
+        );
+        assert_eq!(skill_dir_named(temp.path(), "missing").unwrap(), None);
+    }
+
+    #[test]
+    fn test_skill_dir_named_none_when_no_skills() {
+        let temp = TempDir::new().unwrap();
+        assert_eq!(skill_dir_named(temp.path(), "anything").unwrap(), None);
+    }
+
+    #[test]
+    fn test_skill_dir_named_propagates_parse_errors() {
+        // Real failures (here: invalid frontmatter) must propagate, not be
+        // conflated with "no such skill" — callers record Err as a failure
+        // and preserve the local copy instead of falling back to repo root.
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("plugins/obsidian/skills/bad");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "no frontmatter here").unwrap();
+        assert!(skill_dir_named(temp.path(), "bad").is_err());
     }
 
     #[test]
