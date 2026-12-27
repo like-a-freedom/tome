@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-27
+
+### Added
+- Plugin-marketplace repositories: `tome add` now installs skills from
+  `plugins/<plugin>/skills/` layouts (for example `obsidianmd/obsidian-skills`),
+  including `@skill` selection, the interactive picker, sparse checkout, and
+  `tome update` adoption of newly added upstream skills.
+
+### Changed
+- Minimum Rust version is now 1.101, with the toolchain pinned in
+  `rust-toolchain.toml`; the codebase was modernized for current Rust idioms
+  and verified with the `cargo-modernize` lint (`--check` clean).
+- CI warning gate now uses `CARGO_BUILD_WARNINGS=deny` instead of passing
+  `-D warnings` to clippy.
+
+### Fixed
+- Sparse checkout now falls through present-but-empty skill bundles to
+  lower-priority layouts instead of failing skill detection on the partial
+  tree, and no longer fetches whole plugin trees when a root-level skill
+  needs its supporting sibling files checked out.
+- Legacy manifest entries recorded without a skill path now resolve by skill
+  name during `tome update` instead of falling back to the repository root,
+  which could misread a still-present skill as deleted upstream.
+
 ## [0.13.0] - 2026-12-26
 
 ### Changed
@@ -98,6 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevent repeated key events from toggling selections or confirming dialogs.
 - Support spaces in search queries with Alt-Space.
 
+[0.14.0]: https://github.com/like-a-freedom/tome/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/like-a-freedom/tome/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/like-a-freedom/tome/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/like-a-freedom/tome/compare/v0.10.1...v0.11.0
