@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `-D warnings` to clippy.
 
 ### Fixed
+- Windows release builds compile again: the dependency probe's unix-only
+  permission-bit check is now `cfg`-gated, so Windows binaries are published
+  with the other release artifacts.
 - Sparse checkout now falls through present-but-empty skill bundles to
   lower-priority layouts instead of failing skill detection on the partial
   tree, and no longer fetches whole plugin trees when a root-level skill

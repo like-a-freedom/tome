@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
@@ -10,6 +11,7 @@ use super::{Conflict, Requirement};
 
 const VERSION_ARGS: &[&str] = &["--version"];
 const DASH_VERSION_ARGS: &[&str] = &["-version"];
+#[cfg(unix)]
 const EXECUTABLE_BITS: u32 = 0o111;
 
 /// Readiness of one dependency, using the vocabulary from the specification.
@@ -187,12 +189,24 @@ impl Prober {
     }
 }
 
+#[cfg(unix)]
+fn is_executable_file(metadata: &std::fs::Metadata) -> bool {
+    metadata.permissions().mode() & EXECUTABLE_BITS != 0
+}
+
+/// No permission-bit executability on this platform (e.g. Windows): a regular
+/// file found in a PATH directory counts as executable.
+#[cfg(not(unix))]
+fn is_executable_file(_metadata: &std::fs::Metadata) -> bool {
+    true
+}
+
 fn find_in_path(command: &str, paths: &[PathBuf]) -> Option<PathBuf> {
     for directory in paths {
         let candidate = directory.join(command);
         if let Ok(metadata) = std::fs::metadata(&candidate)
             && metadata.is_file()
-            && metadata.permissions().mode() & EXECUTABLE_BITS != 0
+            && is_executable_file(&metadata)
         {
             return Some(candidate);
         }
@@ -221,14 +235,18 @@ impl Default for Prober {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn executable_in(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&path, permissions).unwrap();
+        #[cfg(unix)]
+        {
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        }
         path
     }
 
